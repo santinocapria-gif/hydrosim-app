@@ -62,7 +62,11 @@ unsafe extern "system" {
     pub fn swmm_end() -> c_int;
     pub fn swmm_report() -> c_int;
     pub fn swmm_close() -> c_int;
-    pub fn swmm_getMassBalErr(runoff: *mut c_float, flow: *mut c_float, qual: *mut c_float) -> c_int;
+    pub fn swmm_getMassBalErr(
+        runoff: *mut c_float,
+        flow: *mut c_float,
+        qual: *mut c_float,
+    ) -> c_int;
     pub fn swmm_getVersion() -> c_int;
     pub fn swmm_getError(msg: *mut c_char, len: c_int) -> c_int;
     pub fn swmm_getWarnings() -> c_int;

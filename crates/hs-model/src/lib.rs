@@ -47,7 +47,11 @@ pub struct Scenario {
 
 impl Scenario {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { id: Uuid::new_v4(), name: name.into(), description: String::new() }
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            description: String::new(),
+        }
     }
 }
 
@@ -61,16 +65,23 @@ pub struct Project {
 impl Project {
     /// Proyecto nuevo con un escenario "Base".
     pub fn new(name: impl Into<String>) -> Self {
-        Self { info: ProjectInfo::new(name), scenarios: vec![Scenario::new("Base")] }
+        Self {
+            info: ProjectInfo::new(name),
+            scenarios: vec![Scenario::new("Base")],
+        }
     }
 
     /// Valida invariantes del modelo antes de guardar o simular.
     pub fn validate(&self) -> HsResult<()> {
         if self.info.name.trim().is_empty() {
-            return Err(HsError::InvalidInput("el nombre del proyecto está vacío".into()));
+            return Err(HsError::InvalidInput(
+                "el nombre del proyecto está vacío".into(),
+            ));
         }
         if self.scenarios.is_empty() {
-            return Err(HsError::InvalidInput("el proyecto debe tener al menos un escenario".into()));
+            return Err(HsError::InvalidInput(
+                "el proyecto debe tener al menos un escenario".into(),
+            ));
         }
         let mut names = std::collections::HashSet::new();
         for s in &self.scenarios {
@@ -78,7 +89,10 @@ impl Project {
                 return Err(HsError::InvalidInput("escenario sin nombre".into()));
             }
             if !names.insert(s.name.trim().to_lowercase()) {
-                return Err(HsError::InvalidInput(format!("escenario duplicado: {}", s.name)));
+                return Err(HsError::InvalidInput(format!(
+                    "escenario duplicado: {}",
+                    s.name
+                )));
             }
         }
         Ok(())

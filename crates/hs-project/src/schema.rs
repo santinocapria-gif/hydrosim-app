@@ -41,7 +41,11 @@ const MIGRATIONS: &[&str] = &[
 
 pub(crate) fn current_version(conn: &Connection) -> HsResult<i64> {
     let has_meta: bool = conn
-        .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'", [], |_| Ok(true))
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
+            [],
+            |_| Ok(true),
+        )
         .optional()
         .map_err(db)?
         .unwrap_or(false);
@@ -49,12 +53,18 @@ pub(crate) fn current_version(conn: &Connection) -> HsResult<i64> {
         return Ok(0);
     }
     let v: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(db)?;
     match v {
         None => Err(HsError::CorruptProject("falta schema_version".into())),
-        Some(s) => s.parse().map_err(|_| HsError::CorruptProject(format!("schema_version inválida: {s}"))),
+        Some(s) => s
+            .parse()
+            .map_err(|_| HsError::CorruptProject(format!("schema_version inválida: {s}"))),
     }
 }
 
@@ -62,7 +72,10 @@ pub(crate) fn current_version(conn: &Connection) -> HsResult<i64> {
 pub(crate) fn migrate(conn: &mut Connection) -> HsResult<()> {
     let found = current_version(conn)?;
     if found > SCHEMA_VERSION {
-        return Err(HsError::UnsupportedSchema { found, supported: SCHEMA_VERSION });
+        return Err(HsError::UnsupportedSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
     }
     for v in found..SCHEMA_VERSION {
         let tx = conn.transaction().map_err(db)?;
@@ -105,7 +118,11 @@ mod tests {
     fn rejects_future_schema() {
         let mut c = Connection::open_in_memory().unwrap();
         migrate(&mut c).unwrap();
-        c.execute("UPDATE meta SET value='999' WHERE key='schema_version'", []).unwrap();
-        assert!(matches!(migrate(&mut c), Err(HsError::UnsupportedSchema { found: 999, .. })));
+        c.execute("UPDATE meta SET value='999' WHERE key='schema_version'", [])
+            .unwrap();
+        assert!(matches!(
+            migrate(&mut c),
+            Err(HsError::UnsupportedSchema { found: 999, .. })
+        ));
     }
 }

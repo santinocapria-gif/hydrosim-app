@@ -71,11 +71,17 @@ pub struct MassLedger {
 impl MassLedger {
     pub fn new(initial_storage_m3: f64) -> Self {
         assert!(initial_storage_m3.is_finite() && initial_storage_m3 >= 0.0);
-        Self { initial_storage: initial_storage_m3, terms: [NeumaierSum::default(); 5] }
+        Self {
+            initial_storage: initial_storage_m3,
+            terms: [NeumaierSum::default(); 5],
+        }
     }
 
     fn idx(term: MassTerm) -> usize {
-        MassTerm::ALL.iter().position(|t| *t == term).expect("término conocido")
+        MassTerm::ALL
+            .iter()
+            .position(|t| *t == term)
+            .expect("término conocido")
     }
 
     /// Registra un volumen (m³). Debe ser finito y no negativo.
@@ -92,11 +98,19 @@ impl MassLedger {
     }
 
     pub fn total_inflow(&self) -> f64 {
-        MassTerm::ALL.iter().filter(|t| t.is_inflow()).map(|t| self.total(*t)).sum()
+        MassTerm::ALL
+            .iter()
+            .filter(|t| t.is_inflow())
+            .map(|t| self.total(*t))
+            .sum()
     }
 
     pub fn total_outflow(&self) -> f64 {
-        MassTerm::ALL.iter().filter(|t| !t.is_inflow()).map(|t| self.total(*t)).sum()
+        MassTerm::ALL
+            .iter()
+            .filter(|t| !t.is_inflow())
+            .map(|t| self.total(*t))
+            .sum()
     }
 
     /// Error absoluto de balance (m³) dado el almacenamiento actual.

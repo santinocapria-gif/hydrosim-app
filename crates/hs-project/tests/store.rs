@@ -78,7 +78,10 @@ fn rejects_corrupt_file() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(pkg(&d)).unwrap();
     std::fs::write(pkg(&d).join("project.sqlite"), b"esto no es sqlite").unwrap();
-    assert!(matches!(ProjectStore::open(&pkg(&d)), Err(HsError::CorruptProject(_))));
+    assert!(matches!(
+        ProjectStore::open(&pkg(&d)),
+        Err(HsError::CorruptProject(_))
+    ));
 }
 
 #[test]

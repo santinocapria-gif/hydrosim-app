@@ -60,7 +60,9 @@ pub fn engine_version() -> i32 {
 }
 
 fn cpath(p: &Path) -> HsResult<CString> {
-    let s = p.to_str().ok_or_else(|| HsError::InvalidInput(format!("ruta no UTF-8: {}", p.display())))?;
+    let s = p
+        .to_str()
+        .ok_or_else(|| HsError::InvalidInput(format!("ruta no UTF-8: {}", p.display())))?;
     CString::new(s).map_err(|_| HsError::InvalidInput("ruta con byte nulo".into()))
 }
 
@@ -69,12 +71,19 @@ fn last_error() -> String {
     // SAFETY: buffer válido de longitud conocida.
     let code = unsafe { sys::swmm_getError(buf.as_mut_ptr(), buf.len() as i32) };
     // SAFETY: SWMM termina la cadena en nulo dentro del buffer.
-    let msg = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().trim().to_string();
+    let msg = unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .trim()
+        .to_string();
     format!("SWMM error {code}: {msg}")
 }
 
 fn check(code: i32) -> HsResult<()> {
-    if code == 0 { Ok(()) } else { Err(HsError::Engine(last_error())) }
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(HsError::Engine(last_error()))
+    }
 }
 
 impl SwmmEngine {
@@ -150,7 +159,10 @@ impl SwmmEngine {
         let (mut r, mut f, mut q) = (0f32, 0f32, 0f32);
         // SAFETY: punteros válidos; proyecto abierto y no iniciado.
         check(unsafe { sys::swmm_getMassBalErr(&mut r, &mut f, &mut q) })?;
-        Ok(SwmmMassBalance { runoff_pct: r, flow_routing_pct: f })
+        Ok(SwmmMassBalance {
+            runoff_pct: r,
+            flow_routing_pct: f,
+        })
     }
 
     /// Escribe el reporte `.rpt` (después de `end`).

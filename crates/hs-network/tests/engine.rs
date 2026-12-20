@@ -13,7 +13,8 @@ fn example() -> PathBuf {
 
 fn run(extra_inflow: Option<(&str, f64)>) -> (hs_network::SwmmMassBalance, f64, usize) {
     let d = tempfile::tempdir().unwrap();
-    let mut e = SwmmEngine::open(&example(), &d.path().join("r.rpt"), &d.path().join("r.out")).unwrap();
+    let mut e =
+        SwmmEngine::open(&example(), &d.path().join("r.rpt"), &d.path().join("r.out")).unwrap();
     e.start(false).unwrap();
     let node = extra_inflow.map(|(n, q)| (e.index_of(ObjectKind::Node, n).unwrap(), q));
     let outlink = e.index_of(ObjectKind::Link, "C3").unwrap();
@@ -50,7 +51,10 @@ fn api_lateral_inflow_increases_peak_and_keeps_balance() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (_, base_peak, _) = run(None);
     let (mb, peak, _) = run(Some(("J2", 0.05)));
-    assert!(peak > base_peak + 0.04, "base {base_peak}, con aporte {peak}");
+    assert!(
+        peak > base_peak + 0.04,
+        "base {base_peak}, con aporte {peak}"
+    );
     assert!(mb.flow_routing_pct.abs() < 1.0, "{mb:?}");
 }
 
@@ -62,14 +66,18 @@ fn api_lateral_inflow_increases_peak_and_keeps_balance() {
 fn unlimited_negative_inflow_breaks_swmm_balance() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mb, _, _) = run(Some(("J1", -0.01)));
-    assert!(mb.flow_routing_pct.abs() > 5.0, "se esperaba error grande: {mb:?}");
+    assert!(
+        mb.flow_routing_pct.abs() > 5.0,
+        "se esperaba error grande: {mb:?}"
+    );
 }
 
 #[test]
 fn volume_limited_negative_inflow_keeps_balance() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let d = tempfile::tempdir().unwrap();
-    let mut e = SwmmEngine::open(&example(), &d.path().join("r.rpt"), &d.path().join("r.out")).unwrap();
+    let mut e =
+        SwmmEngine::open(&example(), &d.path().join("r.rpt"), &d.path().join("r.out")).unwrap();
     e.start(false).unwrap();
     let j = e.index_of(ObjectKind::Node, "J3").unwrap();
     let dt = 5.0; // ROUTING_STEP del ejemplo; paso fijo máximo
@@ -91,7 +99,9 @@ fn only_one_engine_per_process() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let d = tempfile::tempdir().unwrap();
     let a = SwmmEngine::open(&example(), &d.path().join("a.rpt"), &d.path().join("a.out")).unwrap();
-    assert!(SwmmEngine::open(&example(), &d.path().join("b.rpt"), &d.path().join("b.out")).is_err());
+    assert!(
+        SwmmEngine::open(&example(), &d.path().join("b.rpt"), &d.path().join("b.out")).is_err()
+    );
     drop(a);
     SwmmEngine::open(&example(), &d.path().join("c.rpt"), &d.path().join("c.out")).unwrap();
 }

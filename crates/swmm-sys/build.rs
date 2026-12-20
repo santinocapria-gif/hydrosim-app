@@ -18,7 +18,10 @@ fn main() {
     assert!(files.len() > 40, "fuente SWMM incompleta");
 
     let mut b = cc::Build::new();
-    b.files(&files).include(&root).include(root.join("include")).warnings(false);
+    b.files(&files)
+        .include(&root)
+        .include(root.join("include"))
+        .warnings(false);
     if b.get_compiler().is_like_msvc() {
         b.define("_CRT_SECURE_NO_WARNINGS", None);
     }
