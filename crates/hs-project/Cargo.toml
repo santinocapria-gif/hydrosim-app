@@ -1,0 +1,21 @@
+[package]
+name = "hs-project"
+description = "Persistencia de proyectos HYDROSIM: carpeta-paquete .hsim con SQLite, migraciones, backups y recuperación."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
