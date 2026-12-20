@@ -8,6 +8,7 @@ members = [
     "crates/hs-network",
     "crates/hs-gis",
     "crates/hs-terrain",
+    "crates/hs-render",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -28,6 +29,7 @@ swmm-sys = { path = "crates/swmm-sys" }
 hs-network = { path = "crates/hs-network" }
 hs-gis = { path = "crates/hs-gis" }
 hs-terrain = { path = "crates/hs-terrain" }
+hs-render = { path = "crates/hs-render" }
 
 anyhow = "1"
 thiserror = "2"
