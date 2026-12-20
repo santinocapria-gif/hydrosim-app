@@ -80,7 +80,7 @@ Justificación: en drenaje urbano con celdas de 1–5 m el paso explícito por C
 ## 4. GIS, CRS y terreno
 
 - **GDAL** (licencia MIT/X) — lectura/escritura GeoTIFF/DEM, SHP, GeoPackage, DXF (driver OGR), reproyección de rasters (warp). Crate Rust `gdal` (georust) con versiones 0.18/0.19 **[V]**; en Windows requiere binarios GDAL (vcpkg u OSGeo4W). Riesgo de empaquetado **[I]**: hacer spike de build+instalador en Fase 1.
-- **PROJ** (MIT) — transformaciones de coordenadas; viene con GDAL. Sistemas argentinos: POSGAR 2007 / Argentina fajas 1–7 (EPSG:5343–5349), POSGAR 98 (22181–22187), POSGAR 94 (22171–22177), Campo Inchauspe (22191–22197). Códigos a **confirmar contra la base `proj.db` en tests [I]**.
+- **PROJ** (MIT) — transformaciones de coordenadas; viene con GDAL. Sistemas argentinos: POSGAR 2007 / Argentina fajas 1–7 (EPSG:5343–5349), POSGAR 98 (22171–22177), POSGAR 94 (22181–22187), Campo Inchauspe (22191–22197), POSGAR 2007 / CABA 2019 (9498). **[V] verificados contra `proj.db` de PROJ 9.6 (Fase 2)**; la versión inicial de este documento tenía invertidos los códigos de POSGAR 94 y 98.
 - **QGIS** (GPL-2+) — no se integra; útil como herramienta externa del usuario para preparar/inspeccionar datos.
 - **WhiteboxTools** (MIT, escrito en Rust) — algoritmos maduros de hidrología de terreno (priority-flood, D8, D∞, acumulación, cuencas). Opción: reutilizar algoritmos/consultar implementación con licencia compatible, o invocarlo como binario externo. **[I]** si se puede usar como biblioteca; si no, implementar en Rust los algoritmos publicados (Barnes et al. 2014 priority-flood; Tarboton 1997 D∞) [D].
 - **TIN**: crate `spade` (Delaunay restringido, MIT/Apache) **[P]**.

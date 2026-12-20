@@ -8,7 +8,8 @@ Contexto: uso personal, no comercial, distribución no prevista. Aun así se man
 | HEC-RAS | Gratuito, código cerrado (USACE) | [V] sin fuente pública | Sólo validación externa | Respetar términos de uso; no redistribuir; no ingeniería inversa | ✅ como referencia |
 | GDAL | MIT/X | [P] reconfirmar al fijar versión | Dinámico (DLL) | Aviso de copyright; revisar drivers opcionales (algunos GPL/propietarios) al compilar | ⚠️ revisar build |
 | PROJ | MIT | [P] | Dinámico | Aviso | ✅ |
-| crate `gdal` / `gdal-sys` | MIT | [P] | Rust | Aviso | ✅ |
+| crate `gdal` / `gdal-sys` / `gdal-src` | MIT | [P] | Rust; GDAL 3.12.1 compilado desde fuente, estático, sólo drivers GTiff/GPKG/SHP/DXF/XYZ/AAIGrid/VRT/MEM/CSV | Aviso | ✅ (Fase 2) |
+| crate `proj-sys` (`bundled_proj`) | MIT | [P] | PROJ 9.6.2 estático; `proj.db` se distribuye en `proj/` | Aviso | ✅ (Fase 2) |
 | egui, eframe, egui_dock, egui_plot | MIT / Apache-2.0 | [V] egui Apache/MIT | Rust | Aviso | ✅ |
 | wgpu | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |
 | rayon, serde, tracing, nalgebra, faer | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |

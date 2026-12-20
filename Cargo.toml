@@ -6,6 +6,7 @@ members = [
     "crates/hs-project",
     "crates/swmm-sys",
     "crates/hs-network",
+    "crates/hs-gis",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -34,7 +35,7 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }

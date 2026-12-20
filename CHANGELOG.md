@@ -1,5 +1,18 @@
 # Changelog
 
+## [Sin publicar] — Fase 2: Terreno y geometría
+### Agregado
+- `hs-gis`: GDAL 3.12.1 + PROJ 9.6.2 compilados desde fuente y enlazados estáticamente.
+- CRS: entrada por EPSG/WKT/PROJ, tipo y unidades, lista de sistemas argentinos verificada contra `proj.db`, transformación de coordenadas.
+- Rasters: lectura (GeoTIFF y otros), escritura GeoTIFF comprimido, NoData como NaN, diagnóstico de calidad (CRS ausente o geográfico, unidades, rotación, NoData, cotas implausibles).
+- Reproyección propia con interpolación bilineal que nunca inventa cotas junto a NoData.
+
+### Corregido
+- Códigos EPSG de POSGAR 94/98 invertidos en `TECHNICAL_RESEARCH.md`.
+
+### Cambiado
+- `rusqlite` 0.44 → 0.37 (compatibilidad de SQLite con GDAL).
+
 ## [Sin publicar] — Fase 1: Fundación
 ### Agregado
 - Documentos de Fase 0 en `docs/`.
