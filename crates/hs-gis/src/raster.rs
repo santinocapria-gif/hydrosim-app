@@ -345,3 +345,15 @@ pub fn write_geotiff(path: &Path, r: &Raster) -> HsResult<()> {
     ds.flush_cache().map_err(gerr)?;
     Ok(())
 }
+
+/// Lee sólo los metadatos de un raster (rápido): tamaño y CRS declarado.
+pub fn probe_raster(path: &Path) -> HsResult<(usize, usize, Option<Crs>)> {
+    crate::init();
+    let ds = Dataset::open(path).map_err(gerr)?;
+    let (w, h) = ds.raster_size();
+    let crs = match ds.spatial_ref() {
+        Ok(sr) => Some(Crs::from_spatial_ref(&sr)?),
+        Err(_) => None,
+    };
+    Ok((w, h, crs))
+}

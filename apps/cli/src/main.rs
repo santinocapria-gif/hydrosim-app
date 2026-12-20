@@ -27,6 +27,14 @@ enum Cmd {
     },
     /// Muestra información de un proyecto.
     Info { path: PathBuf },
+    /// Importa un DEM al proyecto (copia inmutable + capa de trabajo).
+    TerrainImport {
+        project: PathBuf,
+        file: PathBuf,
+        /// CRS a asignar si el archivo no lo declara (p. ej. EPSG:5347).
+        #[arg(long)]
+        crs: Option<String>,
+    },
     /// Corre una red SWMM (.inp en CMS) e informa el balance de continuidad.
     Swmm {
         inp: PathBuf,
@@ -60,6 +68,17 @@ fn main() -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            for t in &p.terrains {
+                println!(
+                    "Terreno:     {} — {}×{} celdas de {:.3}, {}{}",
+                    t.name,
+                    t.width,
+                    t.height,
+                    t.cell_size(),
+                    t.crs_label,
+                    if t.is_original() { "" } else { " (derivado)" }
+                );
+            }
             if o.unclean_shutdown {
                 println!("ADVERTENCIA: la última sesión no se cerró correctamente.");
             }
@@ -70,6 +89,35 @@ fn main() -> Result<()> {
             if !o.unclean_shutdown {
                 o.store.close()?;
             }
+        }
+        Cmd::TerrainImport { project, file, crs } => {
+            let mut o = ProjectStore::open(&project)?;
+            let crs = crs.map(|c| hs_gis::Crs::from_user_input(&c)).transpose()?;
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or("Terreno".into());
+            let (layer, _) = hs_terrain::import_raster(o.store.root(), &file, &name, crs)?;
+            println!(
+                "Importado: {} ({}×{}, {})",
+                layer.name, layer.width, layer.height, layer.crs_label
+            );
+            for w in &layer.warnings {
+                println!("  ADVERTENCIA: {w}");
+            }
+            if o.project.info.crs.is_none() {
+                o.project.info.crs = layer.crs_wkt.as_ref().and(Some(
+                    layer
+                        .crs_label
+                        .split(" — ")
+                        .next()
+                        .unwrap_or("")
+                        .to_string(),
+                ));
+            }
+            o.project.terrains.push(layer);
+            o.store.save(&o.project)?;
+            o.store.close()?;
         }
         Cmd::Swmm { inp, out_dir } => {
             std::fs::create_dir_all(&out_dir)?;

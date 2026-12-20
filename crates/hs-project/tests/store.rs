@@ -91,3 +91,46 @@ fn refuses_non_empty_target() {
     std::fs::write(pkg(&d).join("x.txt"), b"x").unwrap();
     assert!(ProjectStore::create(&pkg(&d), &Project::new("P")).is_err());
 }
+
+#[test]
+fn terrain_metadata_roundtrip() {
+    use hs_model::terrain::{TerrainLayer, TerrainOperation};
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Project::new("T");
+    let base = TerrainLayer {
+        id: uuid::Uuid::new_v4(),
+        name: "MDT".into(),
+        derived_from: None,
+        source_path: "C:/datos/mdt.tif".into(),
+        source_copy: Some("terrain/source/x/mdt.tif".into()),
+        raster_file: "terrain/x.tif".into(),
+        sha256: "ab".repeat(32),
+        crs_wkt: Some("WKT".into()),
+        crs_label: "EPSG:5347 — POSGAR 2007 / Argentina 5".into(),
+        crs_assigned_by_user: false,
+        width: 10,
+        height: 20,
+        geo_transform: [0.0, 1.0, 0.0, 20.0, 0.0, -1.0],
+        z_min: 1.0,
+        z_max: 2.0,
+        nodata_cells: 3,
+        created_utc: chrono::Utc::now(),
+        operations: vec![],
+        warnings: vec!["w".into()],
+    };
+    let mut child = base.clone();
+    child.id = uuid::Uuid::new_v4();
+    child.derived_from = Some(base.id);
+    child.operations = vec![TerrainOperation::Reproject {
+        target_crs_label: "EPSG:5348".into(),
+        target_crs_wkt: "WKT2".into(),
+        cell_size: 1.0,
+    }];
+    p.terrains = vec![base, child];
+    let mut s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    s.save(&p).unwrap();
+    s.close().unwrap();
+    let o = ProjectStore::open(&pkg(&d)).unwrap();
+    assert_eq!(o.project, p);
+    o.store.close().unwrap();
+}

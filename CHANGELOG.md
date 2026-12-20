@@ -9,9 +9,14 @@
 - `hs-terrain`: importación de DEM al paquete con copia literal de sólo lectura (incl. .tfw/.prj), GeoTIFF de trabajo verificado por SHA-256, capas derivadas con linaje y operaciones registradas, CRS obligatorio y explícito cuando falta.
 - Puntos topográficos (CSV/TXT, ID opcional) → TIN Delaunay → raster, con arista máxima para no interpolar a través de huecos.
 - Esquema de proyecto v2 (tabla `terrain`), migración desde v1 con backup previo.
+- `hs-render`: malla de terreno (submuestreada sólo para visualizar), cámara orbital, render 3D wgpu fuera de pantalla con rampa hipsométrica, exageración vertical y curvas de nivel; selección de punto por rayo.
+- Escritorio: menú Terreno (importar DEM, importar puntos → TIN, reproyectar), selector de CRS con sistemas argentinos, panel de capas y propiedades, vista 2D (sombreado, escala, norte, lectura X/Y/Z) y vista 3D. Tareas pesadas en segundo plano.
+- CLI: `terrain-import <proyecto> <archivo> [--crs EPSG:x]`; `info` lista terrenos.
+- Ejemplo `hs-terrain/examples/dem_sintetico.rs` (DEM ficticio para pruebas).
 
 ### Corregido
 - Códigos EPSG de POSGAR 94/98 invertidos en `TECHNICAL_RESEARCH.md`.
+- Los metadatos de terreno no se guardaban en `project.sqlite` (test `terrain_metadata_roundtrip`).
 
 ### Cambiado
 - `rusqlite` 0.44 → 0.37 (compatibilidad de SQLite con GDAL).

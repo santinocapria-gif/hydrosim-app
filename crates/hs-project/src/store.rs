@@ -295,12 +295,25 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
         )
         .map_err(db)?;
     }
+    tx.execute("DELETE FROM terrain", []).map_err(db)?;
+    for (ord, t) in p.terrains.iter().enumerate() {
+        let json = serde_json::to_string(t).map_err(|e| HsError::InvalidInput(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO terrain(id,ord,json) VALUES(?1,?2,?3)",
+            params![t.id.to_string(), ord as i64, json],
+        )
+        .map_err(db)?;
+    }
     tx.execute(
         "INSERT INTO operation_log(time_utc,operation,detail) VALUES(?1,?2,?3)",
         params![
             Utc::now().to_rfc3339(),
             op,
-            format!("{} escenarios", p.scenarios.len())
+            format!(
+                "{} escenarios, {} terrenos",
+                p.scenarios.len(),
+                p.terrains.len()
+            )
         ],
     )
     .map_err(db)?;

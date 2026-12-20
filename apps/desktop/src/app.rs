@@ -43,7 +43,7 @@ impl Tab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Level {
+pub(crate) enum Level {
     Info,
     Warn,
     Error,
@@ -55,10 +55,10 @@ struct LogLine {
     text: String,
 }
 
-struct OpenProject {
-    store: ProjectStore,
-    project: Project,
-    dirty: bool,
+pub(crate) struct OpenProject {
+    pub(crate) store: ProjectStore,
+    pub(crate) project: Project,
+    pub(crate) dirty: bool,
     last_autosave: Instant,
     selected_scenario: usize,
 }
@@ -95,9 +95,10 @@ pub struct HydrosimApp {
 
 /// Estado de la aplicación excepto la distribución de paneles (que `DockArea`
 /// toma prestada mientras dibuja).
-struct AppState {
+pub(crate) struct AppState {
     reset_layout: bool,
-    open: Option<OpenProject>,
+    pub(crate) open: Option<OpenProject>,
+    pub(crate) terrain: crate::terrain_ui::TerrainUi,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -105,10 +106,14 @@ struct AppState {
 }
 
 impl HydrosimApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
+        let mut state = AppState::new();
+        if let Some(p) = open {
+            state.open_path(p);
+        }
         Self {
             dock: default_layout(),
-            state: AppState::new(),
+            state,
         }
     }
 }
@@ -118,6 +123,7 @@ impl AppState {
         Self {
             reset_layout: false,
             open: None,
+            terrain: crate::terrain_ui::TerrainUi::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -125,7 +131,7 @@ impl AppState {
         }
     }
 
-    fn push_log(&mut self, level: Level, text: impl Into<String>) {
+    pub(crate) fn push_log(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
         match level {
             Level::Info => tracing::info!("{text}"),
@@ -208,6 +214,10 @@ impl AppState {
         else {
             return;
         };
+        self.open_path(path);
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
         self.close_project();
         match ProjectStore::open(&path) {
             Ok(o) => {
@@ -229,6 +239,8 @@ impl AppState {
     }
 
     fn adopt(&mut self, store: ProjectStore, project: Project) {
+        self.terrain = crate::terrain_ui::TerrainUi::default();
+        self.terrain.active = project.terrains.first().map(|t| t.id);
         self.open = Some(OpenProject {
             store,
             project,
@@ -269,6 +281,7 @@ impl AppState {
     }
 
     fn close_project(&mut self) {
+        self.terrain = crate::terrain_ui::TerrainUi::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             match o.store.close() {
@@ -410,6 +423,7 @@ impl AppState {
                     self.reset_layout = true;
                 }
             });
+            ui.menu_button("Terreno", |ui| crate::terrain_ui::menu(self, ui));
             ui.menu_button("Simulación", |ui| {
                 if ui.button("Ejecutar red SWMM (.inp)…").clicked() {
                     self.run_swmm();
@@ -441,6 +455,11 @@ impl AppState {
                     RichText::new(format!("HYDROSIM {}", env!("CARGO_PKG_VERSION")))
                         .color(theme::MUTED),
                 );
+                if let Some(b) = crate::terrain_ui::busy_label(self) {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(b);
+                }
                 if self.swmm.rx.is_some() {
                     ui.separator();
                     ui.label(format!("SWMM t = {:.0} s", self.swmm.progress_s));
@@ -576,10 +595,15 @@ impl AppState {
 }
 
 impl eframe::App for HydrosimApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let render_state = frame.wgpu_render_state().cloned();
         let st = &mut self.state;
         st.poll_worker();
+        crate::terrain_ui::poll(st);
+        if crate::terrain_ui::busy_label(st).is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         st.autosave_tick();
         if st.swmm.rx.is_some() || st.is_dirty() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -619,11 +643,13 @@ impl eframe::App for HydrosimApp {
                     ui,
                     &mut Viewer {
                         app: &mut self.state,
+                        render_state: render_state.as_ref(),
                     },
                 );
         });
 
         self.state.modals(&ctx);
+        crate::terrain_ui::modals(&mut self.state, &ctx);
     }
 
     fn on_exit(&mut self) {
@@ -634,6 +660,7 @@ impl eframe::App for HydrosimApp {
 /// Visor de pestañas.
 struct Viewer<'a> {
     app: &'a mut AppState,
+    render_state: Option<&'a eframe::egui_wgpu::RenderState>,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -655,12 +682,15 @@ impl TabViewer for Viewer<'_> {
         let app = &mut *self.app;
         match tab {
             Tab::ProjectTree => project_tree(app, ui),
-            Tab::Properties => properties(app, ui),
+            Tab::Properties => {
+                properties(app, ui);
+                crate::terrain_ui::properties(app, ui);
+            }
             Tab::Simulation => simulation(app, ui),
             Tab::Activity => activity(app, ui),
-            Tab::View2D => future(ui, "Vista 2D", "Fase 2 — terreno y geometría"),
-            Tab::View3D => future(ui, "Vista 3D", "Fase 2 — terreno 3D; Fase 6 — agua"),
-            Tab::Layers => future(ui, "Capas", "Fase 2 / Fase 6"),
+            Tab::View2D => crate::terrain_ui::view2d(app, ui),
+            Tab::View3D => crate::terrain_ui::view3d(app, ui, self.render_state),
+            Tab::Layers => crate::terrain_ui::layers_panel(app, ui),
             Tab::Results => future(ui, "Resultados", "Fase 4 / Fase 8"),
             Tab::Timeline => future(ui, "Línea de tiempo", "Fase 6"),
         }
@@ -694,8 +724,14 @@ fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {
                         }
                     }
                 });
+            egui::CollapsingHeader::new(format!("Terreno ({})", o.project.terrains.len()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for t in &o.project.terrains {
+                        ui.label(&t.name);
+                    }
+                });
             for (name, phase) in [
-                ("Terreno", "Fase 2"),
                 ("Geometría", "Fase 2"),
                 ("Materiales", "Fase 3"),
                 ("Tormentas", "Fase 3"),
