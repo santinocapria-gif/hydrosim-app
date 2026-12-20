@@ -1,0 +1,33 @@
+# CLAUDE.md — reglas para trabajar en HYDROSIM
+
+Plataforma de modelado hidrológico/hidráulico 2D/3D para Windows 10/11, en Rust.
+Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
+
+## Antes de cambiar algo
+1. Leer `docs/ARCHITECTURE.md` (capas y reglas de dependencias) y `docs/TECHNOLOGY_DECISIONS.md` (ADR).
+2. Ver la fase actual en `docs/DEVELOPMENT_ROADMAP.md`. No adelantar fases sin interfaces definidas.
+3. Toda dependencia nueva: revisar licencia y registrarla en `docs/LICENSE_AUDIT.md` en el mismo commit.
+
+## Reglas obligatorias
+- Cálculo y visualización desacoplados: `hs-render`/`hs-ui` nunca dependen de solvers, ni al revés.
+- No sacrificar conservación de masa por rendimiento. Todo volumen pasa por `hs_core::MassLedger`.
+- No presentar aproximaciones como resultados hidráulicos rigurosos; etiquetarlas en UI e informes.
+- No declarar un solver validado sin casos de referencia (`docs/TESTING.md`).
+- No dejar botones/funciones simuladas como si estuvieran terminadas: lo no implementado se muestra como tal, con su fase.
+- No copiar código GPL ni propietario. Algoritmos publicados: citar el artículo.
+- SWMM: una simulación por proceso (estado global). Usar `hydrosim-worker` para correr en paralelo.
+- Acoplamiento con SWMM: **limitar la extracción por API al caudal/volumen disponible** (test `unlimited_negative_inflow_breaks_swmm_balance`).
+- Unidades SI internas; convertir sólo en los bordes. `.inp` siempre en `FLOW_UNITS CMS`.
+- `third_party/swmm-5.2.4` no se modifica; si hiciera falta un parche, documentarlo en `VENDORED.txt` con test.
+
+## Flujo
+- Rama por fase/feature, commits lógicos, PR a `main`.
+- Antes de cada commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- Actualizar `CHANGELOG.md` y la documentación afectada en el mismo PR.
+
+## Mapa rápido
+- `crates/hs-core` errores, logging, balance de masa
+- `crates/hs-model` modelo de dominio (datos puros)
+- `crates/hs-project` persistencia `.hsim` (SQLite, migraciones, backups, recuperación)
+- `crates/swmm-sys` FFI SWMM · `crates/hs-network` API segura
+- `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

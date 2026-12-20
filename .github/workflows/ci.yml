@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Formato
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: Build release
+        run: cargo build --release --workspace
+      - name: Smoke test CLI + SWMM
+        run: .\target\release\hydrosim.exe swmm examples\swmm\red_simple.inp --out-dir salida
+      - name: Artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: hydrosim-windows-x64
+          path: |
+            target/release/hydrosim-desktop.exe
+            target/release/hydrosim-worker.exe
+            target/release/hydrosim.exe

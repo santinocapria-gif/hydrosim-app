@@ -1,0 +1,210 @@
+# HYDROSIM — Arquitectura propuesta
+
+Estado: **propuesta, pendiente de aprobación**. Certeza: [V] verificado · [P] posible · [I] investigar · [D] desarrollo propio.
+
+## 1. Principios
+1. **Cálculo y visualización desacoplados**: los solvers escriben resultados; el render sólo lee resultados. Ninguna crate de render depende de una de solver ni viceversa.
+2. **Proceso separado para simular**: la simulación corre en `hydrosim-worker` (proceso hijo). Un crash numérico o de SWMM no tumba la app ni el proyecto. Además, SWMM es de instancia única por proceso [V].
+3. **Ruta CPU f64 = referencia**; GPU es una aceleración opcional que debe reproducir la referencia dentro de tolerancia.
+4. **Balance de masa como ciudadano de primera clase**: cada fuente/sumidero de agua pasa por un `MassLedger` en f64.
+5. **Grafo de dependencias acíclico y en capas** (verificado en CI con `cargo-deny`/script de capas).
+6. **Headless primero**: todo flujo de cálculo se puede ejecutar por CLI (`hydrosim-cli`) para tests, validación y benchmarks reproducibles.
+
+## 2. Estructura del repositorio
+
+```
+hydrosim/
+├─ apps/
+│  ├─ desktop/          # binario GUI (egui/eframe)
+│  ├─ worker/           # proceso de simulación
+│  └─ cli/              # ejecución headless, validación, benchmarks
+├─ crates/
+│  ├─ hs-core/          # unidades (uom), IDs, errores, tiempo, tipos numéricos, MassLedger
+│  ├─ hs-geometry/      # primitivas 2D/3D, polígonos, snapping, operaciones booleanas
+│  ├─ hs-gis/           # wrapper GDAL/PROJ: CRS, lectura/escritura raster/vector, reproyección
+│  ├─ hs-cad/           # DXF/DWG (acadrust) → geometría
+│  ├─ hs-terrain/       # DEM, TIN, interpolación, pendientes, D8/D∞, priority-flood, cuencas, historial de ediciones
+│  ├─ hs-mesh/          # malla hidráulica estructurada (+bloques refinados), calidad, rasterización de obstáculos
+│  ├─ hs-model/         # modelo de dominio: materiales, subcuencas, edificios, red, tormentas, escenarios (datos puros)
+│  ├─ hs-project/       # persistencia: SQLite + migraciones de esquema, autosave, backups, bloqueo
+│  ├─ hs-hydrology/     # lluvia (IDF, hietogramas), infiltración (Horton, GA, CN, constante), abstracciones
+│  ├─ hs-surface/       # solver 2D: etapa1 (estático), inercial local, SWE HLLC (CPU f64)
+│  ├─ hs-gpu/           # contexto wgpu compartido + kernels compute del solver y postproceso
+│  ├─ swmm-sys/         # FFI cruda a SWMM 5.2.4 vendorizado (cc build)
+│  ├─ hs-network/       # API segura sobre swmm-sys + escritor .inp desde hs-model
+│  ├─ hs-coupling/      # intercambio 1D/2D (vertedero/orificio, limitadores, sincronización)
+│  ├─ hs-simulation/    # orquestador: config, pasos, checkpoints, diagnóstico, IPC con la GUI
+│  ├─ hs-results/       # almacén de resultados (Zarr), índices temporales, máximos, streaming
+│  ├─ hs-post/          # consultas puntuales, perfiles, hidrogramas, comparación de escenarios, zonas críticas
+│  ├─ hs-report/        # informes PDF (Typst), CSV, gráficos, video (ffmpeg externo)
+│  ├─ hs-render/        # renderer wgpu: terreno LOD, agua, colormaps, vectores, partículas
+│  ├─ hs-ui/            # paneles egui, herramientas CAD/GIS, comandos undo/redo
+│  └─ hs-validation/    # casos de referencia, soluciones analíticas, métricas de error
+├─ assets/              # fuentes, iconos, bibliotecas por defecto (materiales documentados)
+├─ tests/               # tests de integración cross-crate
+├─ benchmarks/          # criterion + escenarios grandes
+├─ validation/          # datos de casos de referencia y resultados esperados
+├─ examples/            # proyectos de ejemplo
+├─ third_party/swmm/    # fuente SWMM 5.2.4 fijada
+└─ docs/
+```
+
+Cambios respecto de la estructura orientativa: `project` se divide en `hs-model` (datos) y `hs-project` (persistencia); `hydraulics` se descompone en `hs-surface`/`hs-network`/`hs-coupling`; `visualization` en `hs-render` (GPU) y `hs-ui` (interacción); se agregan `hs-cad`, `swmm-sys` y los binarios `worker`/`cli`.
+
+## 3. Diagrama de módulos (capas, dependencias hacia abajo)
+
+```mermaid
+graph TD
+  subgraph Apps
+    desktop[apps/desktop]
+    worker[apps/worker]
+    cli[apps/cli]
+  end
+  subgraph Presentacion
+    ui[hs-ui]
+    render[hs-render]
+    report[hs-report]
+  end
+  subgraph Orquestacion
+    sim[hs-simulation]
+    post[hs-post]
+    val[hs-validation]
+  end
+  subgraph Fisica
+    hyd[hs-hydrology]
+    surf[hs-surface]
+    net[hs-network]
+    coup[hs-coupling]
+    gpu[hs-gpu]
+    swmm[swmm-sys]
+  end
+  subgraph Datos
+    proj[hs-project]
+    res[hs-results]
+    model[hs-model]
+    mesh[hs-mesh]
+    terr[hs-terrain]
+    cad[hs-cad]
+    gis[hs-gis]
+    geo[hs-geometry]
+    core[hs-core]
+  end
+
+  desktop --> ui & render & sim & proj & post & report
+  worker --> sim
+  cli --> sim & val & report & proj
+  ui --> model & post & res
+  render --> res & mesh & terr & gpu
+  report --> post
+  sim --> coup & surf & net & hyd & res & proj
+  post --> res & model
+  val --> sim & post
+  coup --> surf & net
+  surf --> hyd & mesh & gpu
+  net --> swmm & model
+  hyd --> model
+  proj --> model & res & terr
+  mesh --> terr & model
+  model --> geo & core
+  terr --> gis & geo
+  cad --> geo
+  gis --> core
+  geo --> core
+  res --> core
+  gpu --> core
+```
+
+Reglas: `hs-render` nunca importa `hs-surface`/`hs-network`; `hs-surface` nunca importa `hs-render`/`hs-ui`. `hs-gpu` ofrece contexto y kernels; el solver lo usa vía trait `SurfaceBackend`.
+
+## 4. Separación de datos
+
+| Categoría | Dueño | Persistencia | Mutabilidad |
+|---|---|---|---|
+| Datos de proyecto (metadatos, CRS, escenarios) | hs-model | SQLite | Editable con undo/redo |
+| Geometría (polígonos, líneas, red) | hs-model + hs-geometry | SQLite (WKB) | Editable |
+| Terreno original | hs-terrain | GeoTIFF inmutable + hash | **Nunca se modifica** |
+| Terreno de cálculo | hs-terrain | GeoTIFF derivado + log de operaciones | Regenerable |
+| Parámetros físicos | hs-model | SQLite | Editable, versionados por escenario |
+| Malla hidráulica | hs-mesh | Binario cacheado + parámetros | Regenerable |
+| Estado de simulación | hs-simulation | Checkpoints binarios | Interno al worker |
+| Resultados | hs-results | Zarr por corrida | Inmutable tras finalizar |
+| Visualización (capas, colormaps, cámaras) | hs-ui | SQLite (tabla aparte) | Editable, nunca afecta cálculo |
+
+Un objeto de biblioteca/visual sin propiedades hidráulicas completas tiene `hydraulic: None` y el ensamblador de simulación lo ignora explícitamente (y lo informa como advertencia).
+
+## 5. Motor de superficie 2D
+
+### 5.1 Etapa 1 — análisis estático del terreno (no hidrodinámico)
+Priority-flood (Barnes 2014) para depresiones, D8 y D∞, acumulación de flujo, volumen/cota de llenado de depresiones, trayectorias. Resultados etiquetados en UI y en informes como **"análisis topográfico, no hidráulico"**.
+
+### 5.2 Solver principal — SWE 2D
+- Ecuaciones: aguas someras 2D en forma conservativa (h, hu, hv) con términos fuente de pendiente de fondo, fricción de Manning, lluvia neta e intercambio con red.
+- Discretización: volúmenes finitos tipo Godunov en malla cartesiana; flujo numérico **HLLC**; **reconstrucción hidrostática** (Audusse 2004) → well-balanced (lago en reposo exacto) y positividad de h.
+- Orden: 1er orden (robusto, base de validación); 2º orden opcional MUSCL + limitador minmod + Runge-Kutta 2 (Heun) [I sobre costo/beneficio en urbano].
+- Tiempo: explícito, dt adaptativo por CFL (Courant ≤ 0.5 configurable), reducción global de dt.
+- Fricción: tratamiento semi-implícito (punto implícito), con límite para no invertir el sentido del flujo.
+- Seco/mojado: umbral h_dry configurable (p. ej. 1e-4 m en f64); velocidades anuladas bajo umbral; masa nunca se descarta (se conserva en h).
+- Edificios: celdas bloqueadas (obstáculo sólido) o elevación de fondo; techo con aporte opcional dirigido a un punto de descarga.
+- Bordes: pared, descarga libre (crítico/normal), caudal impuesto Q(t), nivel impuesto η(t), curva h-Q.
+- Precisión: f64 en CPU. f32 en GPU con datum local.
+- Diagnóstico por paso: dt, celda limitante, Froude máximo, celdas con h negativa corregida (debe ser 0), error de masa acumulado.
+
+### 5.3 Solver intermedio opcional — inercial local (Bates 2010)
+Para dominios rurales grandes y flujo lento. Advertencia automática cuando Fr > 0.5 o pendientes fuertes.
+
+### 5.4 Malla
+- MVP: cartesiana uniforme, tamaño independiente del DEM (remuestreo con estadística por celda: mínimo/medio/cota de cordón por línea de rotura).
+- Detección de incompatibilidad: advertir si celda > 2× ancho de calle/cordón detectado, o si la celda es menor que la resolución del DEM (falsa precisión).
+- Refinamiento local: **bloques anidados 2:1** (block-structured AMR estático) en Fase 9 [I]; no estructurada triangular sólo si los benchmarks lo justifican [I].
+
+## 6. Acoplamiento 1D/2D
+
+```
+para cada ventana Δt_1D (p.ej. 1 s):
+  sub-ciclar 2D con dt_CFL hasta completar Δt_1D
+     ─ en cada subpaso, para cada conexión i:
+         η2D = z_celda + h_celda ; H1D = carga nodo (estado de la ventana previa)
+         Q_i = f(η2D, H1D, geometría, Cd, obstrucción)   # vertedero / orificio
+         Q_i = limitar(Q_i, volumen disponible / dt)
+         aplicar −Q_i·dt a la celda; acumular V_i += Q_i·dt
+  swmm_setValue(NODE_LATFLOW, i, V_i/Δt_1D)          # [V] admite negativo
+  swmm_step()
+  leer NODE_OVERFLOW, NODE_HEAD → inyectar desbordes en celdas 2D en la siguiente ventana
+  ledger: registrar V_i, desbordes, error SWMM (swmm_getMassBalErr)
+```
+Riesgos: oscilaciones con retraso de un paso → relajación/amortiguación configurable y límite de Δt_1D; validar con EA test 8A [I].
+
+## 7. Hidrología
+- Modo **distribuido** (rain-on-grid): lluvia uniforme (MVP) → por celda: almacenamiento en depresiones → infiltración (método por material) → lluvia neta como fuente en el SWE.
+- Modo **agregado**: subcuencas SWMM (reservorio no lineal) descargando a nodos o a celdas 2D.
+- Interfaz preparada para lluvia espacialmente variable: `trait RainfallField { fn intensity(&self, t, cell) -> f64 }`; MVP implementa `UniformRainfall`.
+- Infiltración: `enum InfiltrationModel { Horton{f0,fc,k,…}, GreenAmpt{ψ,Ks,Δθ}, CurveNumber{cn,…}, Constant{f} }` — parámetros tipados, unidades con `uom`, sin mezcla entre métodos.
+
+## 8. Simulación y resultados
+- GUI ↔ worker: IPC por named pipe (mensajes `postcard`) para control y progreso; datos de campo por archivos Zarr + memoria compartida para el último frame (vista "en vivo").
+- Resultados: arrays por variable (h, u, v, η) chunked en (t, y, x) con compresión; máximos/tiempo de llegada/duración calculados en línea; red 1D como series temporales por elemento. Nunca se cargan todos los pasos en RAM.
+- Checkpoints periódicos → reanudar o diagnosticar una corrida fallida.
+
+## 9. Visualización 3D (hs-render)
+- Terreno: tiles con LOD (quadtree), exageración vertical uniforme, sombreado de pendiente.
+- Agua: malla derivada de η = z + h por celda (sólo celdas con h > umbral de visualización, documentado), transparencia, normal desde gradiente; colormap por profundidad/velocidad; vectores instanciados; partículas advectadas en compute shader con el campo (u,v) del paso **interpolado temporalmente sólo entre snapshots reales**.
+- Red: conductos como tubos con color por estado (llenado, carga, sobrecarga), cámaras con nivel.
+- Restricción: el render no suaviza, extrapola ni inventa agua donde el solver tiene h ≤ umbral.
+
+## 10. Persistencia y robustez
+- Proyecto `Nombre.hsim/` (carpeta-paquete): `project.sqlite`, `terrain/`, `meshes/`, `runs/<id>/`, `backups/`, `logs/`.
+- Guardado atómico (transacción SQLite WAL), autosave cada N minutos en archivo de recuperación, backups rotativos, `schema_version` + migraciones probadas.
+- Exportar/importar a `.hsimz` (zip) para respaldo.
+- Logs: `tracing` → archivo rotativo por sesión + log por simulación.
+
+## 11. Riesgos principales
+| Riesgo | Impacto | Prob. | Mitigación |
+|---|---|---|---|
+| Estabilidad del acoplamiento explícito SWMM↔2D | Alto | Media | Limitadores, relajación, EA 8A, Δt_1D pequeño |
+| Precisión f32 en GPU | Alto | Media | Datum local, h como variable, comparación vs f64 obligatoria |
+| egui insuficiente para UI CAD densa | Medio | Media | Encapsular UI en hs-ui; prototipo temprano de herramientas de edición; plan B Qt |
+| Empaquetado GDAL en Windows | Medio | Media | Spike Fase 1 con vcpkg; fijar versión |
+| DWG real del usuario no soportado por acadrust | Bajo | Media | ODA Converter |
+| Alcance enorme para un desarrollador | Alto | Alta | MVP estricto, fases con criterios de salida |
+| Falta de datos de validación urbana real | Medio | Media | EA benchmarks + comparación HEC-RAS/SWMM |
+| Rendimiento de resultados (disco) en mallas grandes | Medio | Media | Intervalos de salida configurables, compresión, chunking |

@@ -1,0 +1,64 @@
+# HYDROSIM — Decisiones tecnológicas (ADR resumidos)
+
+Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
+
+## ADR-001 Rust como lenguaje principal
+- **Decisión**: Rust (edición 2024, toolchain estable fijada con `rust-toolchain.toml`, target `x86_64-pc-windows-msvc`).
+- **Razones**: rendimiento nativo, seguridad de memoria en código numérico concurrente, rayon/wgpu maduros, FFI C directa para SWMM/GDAL.
+- **Excepciones aceptadas**: C (SWMM, GDAL, PROJ, SQLite) vía FFI; WGSL para kernels GPU.
+
+## ADR-002 Red de drenaje 1D: EPA SWMM 5.2.4 vía FFI
+- **Decisión**: vendorizar fuente, compilar estático con `cc`, exponer API segura en `hs-network`.
+- **Razones**: dominio público [V]; API paso a paso con `setValue(NODE_LATFLOW)` que admite negativos y registra balance [V]; estándar profesional ampliamente validado.
+- **Consecuencias**: una simulación por proceso (estado global) → worker separado; HYDROSIM genera `.inp`; parche mínimo sólo si es imprescindible, documentado y con tests.
+- **Alternativa rechazada**: reescribir onda dinámica en Rust (meses de trabajo sin ventaja en la primera etapa). Reevaluar en Fase 9 si el acoplamiento lo exige.
+
+## ADR-003 HEC-RAS sólo como referencia de validación
+- **Razones**: código cerrado [V]; sin API 2D paso a paso; términos de uso.
+- **Uso**: modelos equivalentes ejecutados en HEC-RAS 6.x; lectura de HDF5 en `hs-validation`.
+
+## ADR-004 Solver 2D propio: FV Godunov HLLC + reconstrucción hidrostática, explícito
+- **Razones**: conservación exacta, captura sub/supercrítico y frentes secos, well-balanced, masivamente paralelo (CPU/GPU); esquema estándar en la literatura y en TRITON/SERGHEI/HiPIMS. Ninguna biblioteca Rust equivalente; integrar C++/CUDA externo perdería control del acoplamiento y del balance.
+- **Riesgos**: dt pequeño en celdas finas con láminas profundas; mitigado con GPU y sub-ciclado.
+- **Pendiente [I]**: 2º orden MUSCL; implícito para eventos largos.
+
+## ADR-005 Malla estructurada cartesiana primero
+- **Razones**: simplicidad, coalescencia de memoria en GPU, rasterización directa de DEM y obstáculos, verificación sencilla.
+- **Evolución**: bloques anidados 2:1; no estructurada sólo con benchmark que muestre ventaja.
+
+## ADR-006 GUI: egui + eframe + egui_dock
+- **Razones**: Rust puro, MIT/Apache, docking maduro, comparte dispositivo wgpu con el viewport 3D (sin copias), iteración rápida con Claude Code, precedente en visualización científica (Rerun).
+- **Riesgos**: tablas grandes y edición de texto rica. Mitigación: hs-ui aislado; prototipo temprano.
+- **Alternativa**: Qt 6 + cxx-qt (LGPL) si en Fase 1–2 egui no satisface la UX CAD.
+
+## ADR-007 Render 3D propio sobre wgpu
+- **Razones**: control total sobre derivación agua←resultados; compute + render en un API; backends DX12/Vulkan en Windows.
+- **Rechazados**: Bevy (motor de juego, API inestable), three.js/Tauri (copias de buffers entre procesos), VTK (C++, integración pesada).
+
+## ADR-008 GPU: wgpu compute (f32) con ruta CPU f64 obligatoria
+- **Razones**: portable, sin toolkit CUDA, mismo contexto que el render.
+- **Criterio de activación**: benchmark reproducible ≥5× vs CPU en ≥1 M celdas y concordancia con f64 en toda la batería de validación.
+- **Plan B**: CUDA vía `cudarc` si wgpu no alcanza el objetivo.
+
+## ADR-009 GIS: GDAL + PROJ
+- **Razones**: estándar de facto, MIT, soporta GeoTIFF/SHP/GPKG/DXF y todos los CRS argentinos.
+- **Riesgo**: distribución en Windows (DLLs, `proj.db`, `GDAL_DATA`) → spike en Fase 1.
+
+## ADR-010 CAD: acadrust (MPL-2.0) con ODA File Converter como plan B
+- **Pendiente [I]**: probar con DWG reales del usuario en Fase 2.
+
+## ADR-011 Persistencia: carpeta-paquete con SQLite + GeoTIFF + Zarr
+- **Razones**: transacciones atómicas, migraciones versionadas, resultados chunked comprimidos sin cargar todo en RAM.
+- **Serialización**: serde; JSON/TOML para bibliotecas editables; `postcard` para IPC y checkpoints.
+
+## ADR-012 Procesos: GUI + worker + CLI
+- **Razones**: aislamiento de fallos, SWMM de instancia única, escenarios en paralelo, ejecución headless para validación.
+
+## ADR-013 Informes y exportación
+- PDF con Typst (lib), gráficos con plotters/egui_plot, CSV nativo, MP4 con ffmpeg externo.
+
+## ADR-014 Calidad
+- `cargo test` + `nextest`, `proptest` para invariantes (masa, positividad), `criterion` para benchmarks, `insta` para snapshots de informes, `clippy -D warnings`, `cargo-deny` (licencias + capas), CI en GitHub Actions `windows-latest`.
+
+## ADR-015 Unidades
+- SI interno (m, s, m³/s) con crate `uom` en interfaces públicas; conversiones sólo en bordes (importación, UI, `.inp`).

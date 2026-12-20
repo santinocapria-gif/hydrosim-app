@@ -1,0 +1,5 @@
+/target
+*.hsim/
+*.rpt
+*.out
+!examples/**/*.inp

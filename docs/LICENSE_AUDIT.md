@@ -1,0 +1,37 @@
+# HYDROSIM — Auditoría de licencias
+
+Contexto: uso personal, no comercial, distribución no prevista. Aun así se mantiene una base de licencias permisivas para no bloquear decisiones futuras. Regla: **ninguna dependencia GPL se enlaza al binario**; GPL sólo como herramienta externa invocada como proceso.
+
+| Componente | Licencia | Verificación | Modo de uso | Obligaciones | Estado |
+|---|---|---|---|---|---|
+| EPA SWMM 5.2.4 | Dominio público | [V] README oficial | Fuente vendorizada, enlace estático | Ninguna legal; no usar logo EPA; citar | ✅ |
+| HEC-RAS | Gratuito, código cerrado (USACE) | [V] sin fuente pública | Sólo validación externa | Respetar términos de uso; no redistribuir; no ingeniería inversa | ✅ como referencia |
+| GDAL | MIT/X | [P] reconfirmar al fijar versión | Dinámico (DLL) | Aviso de copyright; revisar drivers opcionales (algunos GPL/propietarios) al compilar | ⚠️ revisar build |
+| PROJ | MIT | [P] | Dinámico | Aviso | ✅ |
+| crate `gdal` / `gdal-sys` | MIT | [P] | Rust | Aviso | ✅ |
+| egui, eframe, egui_dock, egui_plot | MIT / Apache-2.0 | [V] egui Apache/MIT | Rust | Aviso | ✅ |
+| wgpu | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |
+| rayon, serde, tracing, nalgebra, faer | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |
+| rusqlite / SQLite | MIT / dominio público | [P] | Rust + C estático | Ninguna | ✅ |
+| zarrs | MIT / Apache-2.0 | [I] | Rust | Aviso | ⚠️ confirmar |
+| spade | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |
+| acadrust | MPL-2.0 | [V] docs.rs | Rust | Cambios a *sus* archivos deben publicarse bajo MPL; nuestro código no se contamina | ✅ |
+| uuid, chrono, clap, anyhow, thiserror, serde_json, tempfile, cc | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ (Fase 1) |
+| rfd (diálogos nativos) | MIT | [P] | Rust | Aviso | ✅ (Fase 1) |
+| Typst | Apache-2.0 | [P] | Rust | Aviso, NOTICE | ✅ |
+| WhiteboxTools | MIT | [P] | Evaluar | Aviso | ⚠️ confirmar |
+| SERGHEI | BSD | [V] paper GMD | Sólo referencia | — | ✅ |
+| LISFLOOD-FP | GPL-3 | [P] | **Sólo referencia, no copiar código** | — | ⛔ no integrar |
+| TELEMAC | GPL | [P] | Sólo bibliografía | — | ⛔ no integrar |
+| LibreDWG | GPL-3 | [V] GNU | Sólo proceso externo, último recurso | — | ⚠️ |
+| ODA File Converter | Propietario gratuito | [P] | Herramienta externa instalada por el usuario | Términos ODA | ⚠️ |
+| ffmpeg | LGPL-2.1 / GPL (según build) | [P] | Proceso externo | Usar build LGPL o externo | ⚠️ |
+| Qt (si se adopta) | LGPL-3 | [P] | Dinámico | Enlace dinámico, permitir reemplazo | sólo si se cambia UI |
+| Triangle (mallador) | No libre para uso comercial | [P] | **No usar** | — | ⛔ |
+| Gmsh | GPL | [P] | Sólo externo | — | ⛔ en binario |
+
+## Procedimiento continuo
+1. `cargo-deny` en CI con lista blanca: MIT, Apache-2.0, BSD-2/3, ISC, Zlib, MPL-2.0, Unicode-3.0, dominio público/Unlicense/CC0.
+2. Toda dependencia nueva se agrega a esta tabla en el mismo commit.
+3. Archivo `THIRD_PARTY_NOTICES.md` generado con `cargo-about` y distribuido con el instalador.
+4. Ninguna línea de código copiada de proyectos GPL o propietarios. Las implementaciones de algoritmos publicados citan el artículo, no el código.

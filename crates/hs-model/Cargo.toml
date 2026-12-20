@@ -1,0 +1,16 @@
+[package]
+name = "hs-model"
+description = "Modelo de dominio de HYDROSIM (datos puros, sin persistencia ni UI)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+serde.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

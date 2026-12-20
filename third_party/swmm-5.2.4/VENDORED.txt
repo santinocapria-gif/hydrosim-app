@@ -1,0 +1,1 @@
+Upstream: https://github.com/USEPA/Stormwater-Management-Model tag v5.2.4 commit 7952ca837988b1c32f791812eccc9fd64547e093. Public domain. Unmodified.
