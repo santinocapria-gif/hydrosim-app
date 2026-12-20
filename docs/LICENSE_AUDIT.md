@@ -15,7 +15,8 @@ Contexto: uso personal, no comercial, distribución no prevista. Aun así se man
 | rayon, serde, tracing, nalgebra, faer | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |
 | rusqlite / SQLite | MIT / dominio público | [P] | Rust + C estático | Ninguna | ✅ |
 | zarrs | MIT / Apache-2.0 | [I] | Rust | Aviso | ⚠️ confirmar |
-| spade | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ |
+| spade | MIT / Apache-2.0 | [P] | Rust (TIN) | Aviso | ✅ (Fase 2) |
+| sha2, rayon | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ (Fase 2) |
 | acadrust | MPL-2.0 | [V] docs.rs | Rust | Cambios a *sus* archivos deben publicarse bajo MPL; nuestro código no se contamina | ✅ |
 | uuid, chrono, clap, anyhow, thiserror, serde_json, tempfile, cc | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ (Fase 1) |
 | rfd (diálogos nativos) | MIT | [P] | Rust | Aviso | ✅ (Fase 1) |

@@ -8,6 +8,7 @@
 //!   recovery/autosave.sqlite   copia de autoguardado
 //!   backups/            copias rotativas al guardar
 //!   logs/               logs de sesión y simulación
+//!   terrain/            rasters de terreno (copias de origen inmutables + GeoTIFF de trabajo)
 //! ```
 //! Garantías:
 //! - Guardado atómico: una transacción SQLite (journal WAL) por guardado.
@@ -20,7 +21,7 @@ mod schema;
 mod store;
 
 pub use schema::SCHEMA_VERSION;
-pub use store::{MAX_BACKUPS, OpenOutcome, ProjectStore};
+pub use store::{MAX_BACKUPS, OpenOutcome, ProjectStore, TERRAIN_DIR};
 
 /// Extensión de la carpeta-paquete.
 pub const PACKAGE_EXT: &str = "hsim";

@@ -14,6 +14,8 @@ const RECOVERY_DIR: &str = "recovery";
 const AUTOSAVE_FILE: &str = "autosave.sqlite";
 const BACKUP_DIR: &str = "backups";
 const LOG_DIR: &str = "logs";
+/// Carpeta de rasters de terreno dentro del paquete.
+pub const TERRAIN_DIR: &str = "terrain";
 /// Cantidad de backups rotativos que se conservan.
 pub const MAX_BACKUPS: usize = 10;
 
@@ -44,7 +46,7 @@ impl ProjectStore {
             )));
         }
         std::fs::create_dir_all(root)?;
-        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR] {
+        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let mut conn = open_conn(&root.join(DB_FILE), true)?;
@@ -92,7 +94,7 @@ impl ProjectStore {
         if unclean_shutdown {
             tracing::warn!(path = %root.display(), "la sesión anterior no se cerró correctamente");
         }
-        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR] {
+        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let store = Self {
@@ -110,6 +112,10 @@ impl ProjectStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn terrain_dir(&self) -> PathBuf {
+        self.root.join(TERRAIN_DIR)
     }
 
     pub fn log_dir(&self) -> PathBuf {
@@ -349,7 +355,23 @@ fn read_project(conn: &Connection) -> HsResult<Project> {
             description,
         });
     }
-    Ok(Project { info, scenarios })
+    let mut st = conn
+        .prepare("SELECT json FROM terrain ORDER BY ord")
+        .map_err(db)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut terrains = Vec::new();
+    for row in rows {
+        let json = row.map_err(db)?;
+        terrains.push(
+            serde_json::from_str(&json)
+                .map_err(|e| HsError::CorruptProject(format!("terreno ilegible: {e}")))?,
+        );
+    }
+    Ok(Project {
+        info,
+        scenarios,
+        terrains,
+    })
 }
 
 fn parse_uuid(s: &str) -> HsResult<Uuid> {

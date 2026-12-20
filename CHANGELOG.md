@@ -6,6 +6,9 @@
 - CRS: entrada por EPSG/WKT/PROJ, tipo y unidades, lista de sistemas argentinos verificada contra `proj.db`, transformación de coordenadas.
 - Rasters: lectura (GeoTIFF y otros), escritura GeoTIFF comprimido, NoData como NaN, diagnóstico de calidad (CRS ausente o geográfico, unidades, rotación, NoData, cotas implausibles).
 - Reproyección propia con interpolación bilineal que nunca inventa cotas junto a NoData.
+- `hs-terrain`: importación de DEM al paquete con copia literal de sólo lectura (incl. .tfw/.prj), GeoTIFF de trabajo verificado por SHA-256, capas derivadas con linaje y operaciones registradas, CRS obligatorio y explícito cuando falta.
+- Puntos topográficos (CSV/TXT, ID opcional) → TIN Delaunay → raster, con arista máxima para no interpolar a través de huecos.
+- Esquema de proyecto v2 (tabla `terrain`), migración desde v1 con backup previo.
 
 ### Corregido
 - Códigos EPSG de POSGAR 94/98 invertidos en `TECHNICAL_RESEARCH.md`.

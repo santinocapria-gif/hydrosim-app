@@ -8,6 +8,8 @@ use hs_core::{HsError, HsResult};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod terrain;
+
 /// Metadatos del proyecto.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectInfo {
@@ -60,6 +62,9 @@ impl Scenario {
 pub struct Project {
     pub info: ProjectInfo,
     pub scenarios: Vec<Scenario>,
+    /// Capas de terreno (Fase 2). Ver [`terrain`].
+    #[serde(default)]
+    pub terrains: Vec<terrain::TerrainLayer>,
 }
 
 impl Project {
@@ -68,6 +73,7 @@ impl Project {
         Self {
             info: ProjectInfo::new(name),
             scenarios: vec![Scenario::new("Base")],
+            terrains: Vec::new(),
         }
     }
 
@@ -92,6 +98,23 @@ impl Project {
                 return Err(HsError::InvalidInput(format!(
                     "escenario duplicado: {}",
                     s.name
+                )));
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for t in &self.terrains {
+            if !ids.insert(t.id) {
+                return Err(HsError::InvalidInput(format!(
+                    "terreno duplicado: {}",
+                    t.id
+                )));
+            }
+            if let Some(parent) = t.derived_from
+                && !self.terrains.iter().any(|o| o.id == parent)
+            {
+                return Err(HsError::InvalidInput(format!(
+                    "el terreno {} deriva de uno inexistente",
+                    t.name
                 )));
             }
         }
