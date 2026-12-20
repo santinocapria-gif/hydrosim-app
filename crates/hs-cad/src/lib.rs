@@ -460,3 +460,24 @@ pub fn to_vector_layer(
     r.extend(drawing.warnings.iter().cloned());
     layer
 }
+
+/// Carpeta del paquete donde se guardan copias literales de los CAD.
+pub const CAD_DIR: &str = "cad";
+
+/// Copia el CAD de origen a `<raíz>/cad/source/<id>/` en sólo lectura y
+/// devuelve la ruta relativa a la raíz del paquete.
+pub fn store_source(root: &Path, layer_id: &str, src: &Path) -> HsResult<String> {
+    let name = src
+        .file_name()
+        .ok_or_else(|| HsError::InvalidInput("ruta sin nombre".into()))?;
+    let rel = Path::new(CAD_DIR).join("source").join(layer_id).join(name);
+    let dest = root.join(&rel);
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::copy(src, &dest)?;
+    let mut perm = std::fs::metadata(&dest)?.permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&dest, perm)?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}

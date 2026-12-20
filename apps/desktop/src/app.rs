@@ -99,6 +99,7 @@ pub(crate) struct AppState {
     reset_layout: bool,
     pub(crate) open: Option<OpenProject>,
     pub(crate) terrain: crate::terrain_ui::TerrainUi,
+    pub(crate) vector: crate::vector_ui::VectorUi,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -124,6 +125,7 @@ impl AppState {
             reset_layout: false,
             open: None,
             terrain: crate::terrain_ui::TerrainUi::default(),
+            vector: crate::vector_ui::VectorUi::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -241,6 +243,8 @@ impl AppState {
     fn adopt(&mut self, store: ProjectStore, project: Project) {
         self.terrain = crate::terrain_ui::TerrainUi::default();
         self.terrain.active = project.terrains.first().map(|t| t.id);
+        self.vector = crate::vector_ui::VectorUi::default();
+        self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
             store,
             project,
@@ -282,6 +286,7 @@ impl AppState {
 
     fn close_project(&mut self) {
         self.terrain = crate::terrain_ui::TerrainUi::default();
+        self.vector = crate::vector_ui::VectorUi::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             match o.store.close() {
@@ -424,6 +429,7 @@ impl AppState {
                 }
             });
             ui.menu_button("Terreno", |ui| crate::terrain_ui::menu(self, ui));
+            ui.menu_button("Geometría", |ui| crate::vector_ui::menu(self, ui));
             ui.menu_button("Simulación", |ui| {
                 if ui.button("Ejecutar red SWMM (.inp)…").clicked() {
                     self.run_swmm();
@@ -601,7 +607,8 @@ impl eframe::App for HydrosimApp {
         let st = &mut self.state;
         st.poll_worker();
         crate::terrain_ui::poll(st);
-        if crate::terrain_ui::busy_label(st).is_some() {
+        crate::vector_ui::poll(st);
+        if crate::terrain_ui::busy_label(st).is_some() || st.vector.busy {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         st.autosave_tick();
@@ -611,6 +618,20 @@ impl eframe::App for HydrosimApp {
 
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             st.save();
+        }
+        if !ctx.text_edit_focused() {
+            let (undo, redo) = ctx.input_mut(|i| {
+                let redo = i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z), redo)
+            });
+            if undo {
+                crate::vector_ui::undo_redo(st, true);
+            } else if redo {
+                crate::vector_ui::undo_redo(st, false);
+            }
         }
 
         // Cierre de ventana: no perder cambios.
@@ -650,6 +671,7 @@ impl eframe::App for HydrosimApp {
 
         self.state.modals(&ctx);
         crate::terrain_ui::modals(&mut self.state, &ctx);
+        crate::vector_ui::modals(&mut self.state, &ctx);
     }
 
     fn on_exit(&mut self) {
@@ -685,6 +707,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Properties => {
                 properties(app, ui);
                 crate::terrain_ui::properties(app, ui);
+                crate::vector_ui::properties(app, ui);
             }
             Tab::Simulation => simulation(app, ui),
             Tab::Activity => activity(app, ui),
@@ -731,8 +754,14 @@ fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {
                         ui.label(&t.name);
                     }
                 });
+            egui::CollapsingHeader::new(format!("Geometría ({})", o.project.vectors.len()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for v in &o.project.vectors {
+                        ui.label(format!("{} ({})", v.name, v.features.len()));
+                    }
+                });
             for (name, phase) in [
-                ("Geometría", "Fase 2"),
                 ("Materiales", "Fase 3"),
                 ("Tormentas", "Fase 3"),
                 ("Red de drenaje", "Fase 5"),

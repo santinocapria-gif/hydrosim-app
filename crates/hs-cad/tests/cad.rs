@@ -267,3 +267,17 @@ fn class_guess() {
 fn rejects_unknown_extension() {
     assert!(read_cad(std::path::Path::new("a.shp"), 0.01).is_err());
 }
+
+#[test]
+fn source_copy_is_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("plano.dxf");
+    DxfWriter::new(&sample_doc()).write_to_file(&src).unwrap();
+    let root = dir.path().join("p.hsim");
+    std::fs::create_dir_all(&root).unwrap();
+    let rel = hs_cad::store_source(&root, "abc", &src).unwrap();
+    assert_eq!(rel, "cad/source/abc/plano.dxf");
+    let meta = std::fs::metadata(root.join(&rel)).unwrap();
+    assert!(meta.permissions().readonly());
+    assert_eq!(meta.len(), std::fs::metadata(&src).unwrap().len());
+}

@@ -35,6 +35,17 @@ enum Cmd {
         #[arg(long)]
         crs: Option<String>,
     },
+    /// Importa un plano DXF/DWG como capa vectorial. Clases sugeridas por
+    /// nombre de capa; CRS = el del proyecto salvo `--crs`.
+    CadImport {
+        project: PathBuf,
+        file: PathBuf,
+        /// Factor a metros (por defecto, según INSUNITS; 1 si no declara).
+        #[arg(long)]
+        scale: Option<f64>,
+        #[arg(long)]
+        crs: Option<String>,
+    },
     /// Corre una red SWMM (.inp en CMS) e informa el balance de continuidad.
     Swmm {
         inp: PathBuf,
@@ -79,6 +90,14 @@ fn main() -> Result<()> {
                     if t.is_original() { "" } else { " (derivado)" }
                 );
             }
+            for v in &p.vectors {
+                println!(
+                    "Geometría:   {} — {} elementos, {}",
+                    v.name,
+                    v.features.len(),
+                    v.crs_label
+                );
+            }
             if o.unclean_shutdown {
                 println!("ADVERTENCIA: la última sesión no se cerró correctamente.");
             }
@@ -116,6 +135,56 @@ fn main() -> Result<()> {
                 ));
             }
             o.project.terrains.push(layer);
+            o.store.save(&o.project)?;
+            o.store.close()?;
+        }
+        Cmd::CadImport {
+            project,
+            file,
+            scale,
+            crs,
+        } => {
+            hs_gis::init();
+            let mut o = ProjectStore::open(&project)?;
+            let def = crs
+                .or(o.project.info.crs.clone())
+                .ok_or_else(|| anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx"))?;
+            let crs = hs_gis::Crs::from_user_input(&def)?;
+            let probe = hs_cad::read_cad(&file, 0.02)?;
+            let unit = hs_cad::insunits_to_meters(probe.insunits).map(|u| u.1);
+            let scale = scale.or(unit).unwrap_or(1.0);
+            let d = hs_cad::read_cad(&file, 0.02 / scale)?;
+            let opts = hs_cad::ImportOptions {
+                scale,
+                layer_classes: d
+                    .layers
+                    .keys()
+                    .map(|k| (k.clone(), Some(hs_cad::guess_class(k))))
+                    .collect(),
+            };
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or("CAD".into());
+            let mut layer = hs_cad::to_vector_layer(&d, &name, crs.label(), crs.wkt.clone(), &opts);
+            layer.source_path = Some(file.display().to_string());
+            layer.source_copy = Some(hs_cad::store_source(
+                o.store.root(),
+                &layer.id.to_string(),
+                &file,
+            )?);
+            for r in &layer.import_report {
+                println!("  {r}");
+            }
+            for (k, c) in &opts.layer_classes {
+                if let Some(c) = c {
+                    println!("  capa {k} → {}", c.label());
+                }
+            }
+            if o.project.info.crs.is_none() {
+                o.project.info.crs = Some(def);
+            }
+            o.project.vectors.push(layer);
             o.store.save(&o.project)?;
             o.store.close()?;
         }

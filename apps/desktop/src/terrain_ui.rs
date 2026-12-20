@@ -45,7 +45,7 @@ pub(crate) struct CrsPicker {
 }
 
 impl CrsPicker {
-    fn with(text: &str) -> Self {
+    pub(crate) fn with(text: &str) -> Self {
         Self {
             text: text.into(),
             ..Default::default()
@@ -53,7 +53,7 @@ impl CrsPicker {
     }
 
     /// Dibuja el selector y devuelve el CRS válido, si lo hay.
-    fn ui(&mut self, ui: &mut egui::Ui) -> Option<Crs> {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) -> Option<Crs> {
         ui.horizontal(|ui| {
             ui.label("CRS");
             ui.add(
@@ -589,9 +589,9 @@ pub(crate) fn layers_panel(app: &mut AppState, ui: &mut egui::Ui) {
         app.terrain.view2d.fit_pending = true;
     }
     ui.separator();
+    crate::vector_ui::layers_panel(app, ui);
+    ui.separator();
     for (name, phase) in [
-        ("Edificios", "Fase 2"),
-        ("Calles", "Fase 2"),
         ("Red de drenaje", "Fase 5"),
         ("Profundidad / velocidad", "Fase 6"),
     ] {
@@ -725,66 +725,154 @@ fn build_texture_2d(ctx: &egui::Context, r: &Raster) -> TextureHandle {
     ctx.load_texture("terrain2d", img, TextureOptions::LINEAR)
 }
 
-/// Vista 2D: relieve sombreado, desplazamiento/zoom, coordenadas y cota bajo el cursor.
+/// Transformación mundo ↔ pantalla de la vista 2D.
+#[derive(Clone, Copy)]
+pub(crate) struct MapXform {
+    pub(crate) rect: egui::Rect,
+    pub(crate) center: (f64, f64),
+    /// Unidades del CRS por píxel.
+    pub(crate) scale: f64,
+}
+
+impl MapXform {
+    pub(crate) fn to_screen(self, p: [f64; 2]) -> egui::Pos2 {
+        egui::pos2(
+            self.rect.center().x + ((p[0] - self.center.0) / self.scale) as f32,
+            self.rect.center().y - ((p[1] - self.center.1) / self.scale) as f32,
+        )
+    }
+    pub(crate) fn to_world(self, p: egui::Pos2) -> [f64; 2] {
+        [
+            self.center.0 + (p.x - self.rect.center().x) as f64 * self.scale,
+            self.center.1 - (p.y - self.rect.center().y) as f64 * self.scale,
+        ]
+    }
+    /// `[xmin, ymin, xmax, ymax]` visibles.
+    pub(crate) fn world_rect(self) -> [f64; 4] {
+        let a = self.to_world(self.rect.left_bottom());
+        let b = self.to_world(self.rect.right_top());
+        [a[0], a[1], b[0], b[1]]
+    }
+}
+
+impl AppState {
+    /// Pide reencuadrar la vista 2D en el próximo cuadro.
+    pub(crate) fn terrain_fit(&mut self) {
+        self.terrain.view2d.fit_pending = true;
+    }
+}
+
+/// Vista 2D: relieve sombreado y geometría vectorial; desplazamiento/zoom,
+/// coordenadas y cota bajo el cursor, dibujo y edición.
 pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
-    if placeholder(app, ui) {
+    if app.open.is_none() {
+        ui.label(RichText::new("Sin proyecto abierto.").color(theme::MUTED));
         return;
     }
-    let (id, r) = active_raster(app).expect("verificado");
-    let v = &mut app.terrain.view2d;
-    if v.key != Some(id) || v.tex.is_none() {
-        v.tex = Some(build_texture_2d(ui.ctx(), &r));
-        v.key = Some(id);
-        v.fit_pending = true;
+    crate::vector_ui::toolbar(app, ui);
+    let raster = active_raster(app);
+    if let Some((id, r)) = &raster {
+        let v = &mut app.terrain.view2d;
+        if v.key != Some(*id) || v.tex.is_none() {
+            v.tex = Some(build_texture_2d(ui.ctx(), r));
+            v.key = Some(*id);
+            v.fit_pending = true;
+        }
     }
+    let raster_bounds = raster.as_ref().map(|(_, r)| {
+        let (a, b, c, d) = r.bounds();
+        [a, b, c, d]
+    });
+    let extent = match (raster_bounds, crate::vector_ui::extent(app)) {
+        (Some(a), Some(b)) => Some([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+        (a, b) => a.or(b),
+    };
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-    let (xmin, ymin, xmax, ymax) = r.bounds();
-    if v.fit_pending {
-        v.center = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
-        v.scale =
-            ((xmax - xmin) / rect.width() as f64).max((ymax - ymin) / rect.height() as f64) * 1.05;
-        v.fit_pending = false;
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 28));
+    let Some(ext) = extent else {
+        let msg = if app.terrain.active.is_some() {
+            "Cargando terreno…"
+        } else {
+            "Sin datos. Terreno > Importar DEM, o Geometría > Importar DXF/DWG."
+        };
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            msg,
+            egui::FontId::proportional(14.0),
+            theme::MUTED,
+        );
+        return;
+    };
+    {
+        let v = &mut app.terrain.view2d;
+        if v.fit_pending {
+            v.center = ((ext[0] + ext[2]) * 0.5, (ext[1] + ext[3]) * 0.5);
+            v.scale = ((ext[2] - ext[0]) / rect.width() as f64)
+                .max((ext[3] - ext[1]) / rect.height() as f64)
+                .max(1e-3)
+                * 1.05;
+            v.fit_pending = false;
+        }
+        if let Some(hp) = resp.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let xf = MapXform {
+                    rect,
+                    center: v.center,
+                    scale: v.scale,
+                };
+                let before = xf.to_world(hp);
+                v.scale = (v.scale * (-scroll as f64 * 0.002).exp()).clamp(1e-3, 1e5);
+                let xf = MapXform {
+                    rect,
+                    center: v.center,
+                    scale: v.scale,
+                };
+                let after = xf.to_world(hp);
+                v.center.0 += before[0] - after[0];
+                v.center.1 += before[1] - after[1];
+            }
+        }
+        if let (Some(tex), Some(b)) = (&v.tex, raster_bounds) {
+            let xf = MapXform {
+                rect,
+                center: v.center,
+                scale: v.scale,
+            };
+            let img_rect =
+                egui::Rect::from_two_pos(xf.to_screen([b[0], b[3]]), xf.to_screen([b[2], b[1]]));
+            painter.image(
+                tex.id(),
+                img_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
     }
-    let to_screen = |v: &View2d, x: f64, y: f64| {
-        egui::pos2(
-            rect.center().x + ((x - v.center.0) / v.scale) as f32,
-            rect.center().y - ((y - v.center.1) / v.scale) as f32,
-        )
+    let xf = MapXform {
+        rect,
+        center: app.terrain.view2d.center,
+        scale: app.terrain.view2d.scale,
     };
-    let to_world = |v: &View2d, p: egui::Pos2| {
-        (
-            v.center.0 + (p.x - rect.center().x) as f64 * v.scale,
-            v.center.1 - (p.y - rect.center().y) as f64 * v.scale,
-        )
-    };
-    if resp.dragged() {
+    let consumed = crate::vector_ui::interact_and_paint(app, ui, &resp, &painter, &xf);
+    let v = &mut app.terrain.view2d;
+    let pan = resp.dragged_by(egui::PointerButton::Middle)
+        || resp.dragged_by(egui::PointerButton::Secondary)
+        || (resp.dragged_by(egui::PointerButton::Primary) && !consumed);
+    if pan {
         let d = resp.drag_delta();
         v.center.0 -= d.x as f64 * v.scale;
         v.center.1 += d.y as f64 * v.scale;
     }
-    if resp.double_clicked() {
+    if resp.double_clicked() && !consumed && app.vector.tool == crate::vector_ui::Tool::Select {
         v.fit_pending = true;
-    }
-    if let Some(hp) = resp.hover_pos() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            let before = to_world(v, hp);
-            v.scale = (v.scale * (-scroll as f64 * 0.002).exp()).clamp(1e-3, 1e5);
-            let after = to_world(v, hp);
-            v.center.0 += before.0 - after.0;
-            v.center.1 += before.1 - after.1;
-        }
-    }
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 28));
-    if let Some(tex) = &v.tex {
-        let img_rect = egui::Rect::from_two_pos(to_screen(v, xmin, ymax), to_screen(v, xmax, ymin));
-        painter.image(
-            tex.id(),
-            img_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
     }
     // barra de escala
     let target_m = v.scale * 120.0;
@@ -819,9 +907,10 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     );
     // lectura bajo el cursor
     if let Some(hp) = resp.hover_pos() {
-        let (x, y) = to_world(v, hp);
-        let z = r
-            .sample_bilinear(x, y)
+        let [x, y] = xf.to_world(hp);
+        let z = raster
+            .as_ref()
+            .and_then(|(_, r)| r.sample_bilinear(x, y))
             .map(|z| format!("{z:.3} m"))
             .unwrap_or("sin dato".into());
         let txt = format!("X {x:.3}   Y {y:.3}   Z {z}");

@@ -17,6 +17,7 @@ hs-project.workspace = true
 hs-network.workspace = true
 hs-gis.workspace = true
 hs-terrain.workspace = true
+hs-cad.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 

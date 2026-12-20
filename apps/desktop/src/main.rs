@@ -10,6 +10,7 @@
 mod app;
 mod terrain_ui;
 mod theme;
+mod vector_ui;
 mod worker;
 
 fn main() -> eframe::Result<()> {

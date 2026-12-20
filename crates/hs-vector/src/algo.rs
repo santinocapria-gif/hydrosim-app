@@ -157,6 +157,57 @@ pub fn bulge_points(p0: [f64; 2], p1: [f64; 2], bulge: f64, tol: f64) -> Vec<[f6
     pts[1..pts.len() - 1].to_vec()
 }
 
+/// Triangulación por recorte de orejas de un anillo simple (sin huecos).
+/// Devuelve índices de triángulos. O(n²); pensado para visualización.
+/// Si el anillo no es simple puede devolver una cobertura parcial.
+pub fn triangulate_ring(ring: &[Vertex]) -> Vec<[usize; 3]> {
+    let n = ring.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let ccw = signed_area(ring) > 0.0;
+    let mut idx: Vec<usize> = if ccw {
+        (0..n).collect()
+    } else {
+        (0..n).rev().collect()
+    };
+    let p = |i: usize| [ring[i][0], ring[i][1]];
+    let mut tris = Vec::with_capacity(n - 2);
+    let mut guard = 0;
+    while idx.len() > 3 && guard < 2 * n * n {
+        guard += 1;
+        let m = idx.len();
+        let mut clipped = false;
+        for k in 0..m {
+            let (ia, ib, ic) = (idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]);
+            let (a, b, c) = (p(ia), p(ib), p(ic));
+            if orient(a, b, c) <= 0.0 {
+                continue; // vértice reflejo
+            }
+            let contains = idx.iter().any(|&j| {
+                if j == ia || j == ib || j == ic {
+                    return false;
+                }
+                let q = p(j);
+                orient(a, b, q) >= 0.0 && orient(b, c, q) >= 0.0 && orient(c, a, q) >= 0.0
+            });
+            if !contains {
+                tris.push([ia, ib, ic]);
+                idx.remove(k);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break; // anillo no simple o degenerado
+        }
+    }
+    if idx.len() == 3 {
+        tris.push([idx[0], idx[1], idx[2]]);
+    }
+    tris
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +224,27 @@ mod tests {
         let mut cw = sq;
         cw.reverse();
         assert_eq!(signed_area(&cw), -6.0);
+    }
+
+    #[test]
+    fn ear_clipping_covers_concave_polygon() {
+        // "L" de área 3, horaria para probar la reorientación.
+        let mut l = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        l.reverse();
+        let t = triangulate_ring(&l);
+        assert_eq!(t.len(), 4);
+        let sum: f64 = t
+            .iter()
+            .map(|t| signed_area(&[l[t[0]], l[t[1]], l[t[2]]]).abs())
+            .sum();
+        assert!((sum - 3.0).abs() < 1e-12);
     }
 
     #[test]

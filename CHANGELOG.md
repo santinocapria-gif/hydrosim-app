@@ -13,6 +13,12 @@
 - Escritorio: menú Terreno (importar DEM, importar puntos → TIN, reproyectar), selector de CRS con sistemas argentinos, panel de capas y propiedades, vista 2D (sombreado, escala, norte, lectura X/Y/Z) y vista 3D. Tareas pesadas en segundo plano.
 - CLI: `terrain-import <proyecto> <archivo> [--crs EPSG:x]`; `info` lista terrenos.
 - Ejemplo `hs-terrain/examples/dem_sintetico.rs` (DEM ficticio para pruebas).
+- `hs-model::vector`: capas vectoriales con clase hidráulica (edificio, calle, cauce, línea de quiebre, borde, sin clasificar). Esquema v3 (tabla `vector_layer`).
+- `hs-vector`: algoritmos planos, referencia a objetos (vértice/arista), validación (autointersección, área nula, vértices repetidos) y edición con deshacer/rehacer exacto.
+- `hs-cad`: DXF y DWG con acadrust 0.6.9 (MPL-2.0). Polilíneas con arcos, polilíneas 3D, líneas, arcos, círculos, puntos y bloques explotados; OCS; unidades por INSUNITS; lo no soportado se omite y se informa por tipo. Copia literal de sólo lectura en `cad/source/`.
+- Escritorio: menú Geometría (importar DXF/DWG con mapeo capa→clase y escala, capa de dibujo, deshacer/rehacer), herramientas Seleccionar/Polígono/Línea en la vista 2D con referencia a objetos, mover/insertar/borrar vértices, propiedades del elemento.
+- CLI: `cad-import <proyecto> <archivo> [--scale] [--crs]`; `info` lista capas vectoriales.
+- Ejemplo `hs-cad/examples/plano_sintetico.rs` (plano ficticio alineado al DEM sintético).
 
 ### Corregido
 - Códigos EPSG de POSGAR 94/98 invertidos en `TECHNICAL_RESEARCH.md`.
