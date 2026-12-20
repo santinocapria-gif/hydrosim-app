@@ -1,0 +1,18 @@
+[package]
+name = "hs-network"
+description = "API segura sobre el motor SWMM (red de drenaje 1D)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+swmm-sys.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

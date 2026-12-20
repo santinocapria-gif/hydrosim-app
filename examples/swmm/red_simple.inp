@@ -1,0 +1,88 @@
+[TITLE]
+;;HYDROSIM ejemplo: red pluvial simple (SI). Datos sinteticos para pruebas.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             04:00:00
+DRY_STEP             01:00:00
+WET_STEP             00:01:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:05
+ALLOW_PONDING        NO
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+VARIABLE_STEP        0.75
+MIN_SURFAREA         1.167
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.0015
+THREADS              1
+
+[RAINGAGES]
+;;Name  Format    Interval  SCF  Source
+P1      INTENSITY 0:05      1.0  TIMESERIES  TS_LLUVIA
+
+[SUBCATCHMENTS]
+;;Name  Raingage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+S1      P1        J1      2.0   65       140    1.0     0
+S2      P1        J2      1.5   50       120    0.8     0
+
+[SUBAREAS]
+;;Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  RouteTo
+S1          0.013     0.15    1.27      5.08    25       OUTLET
+S2          0.013     0.15    1.27      5.08    25       OUTLET
+
+[INFILTRATION]
+;;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil
+S1          76.2     6.35     4.14   7        0
+S2          76.2     6.35     4.14   7        0
+
+[JUNCTIONS]
+;;Name  Elev   MaxDepth  InitDepth  SurDepth  Aponded
+J1      10.00  2.0       0          0         0
+J2      9.70   2.0       0          0         0
+J3      9.40   2.0       0          0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+O1      9.10  FREE  NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1    J2  100     0.013      0         0          0         0
+C2      J2    J3  100     0.013      0         0          0         0
+C3      J3    O1  100     0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  0.6    0      0      0      1
+C2      CIRCULAR  0.8    0      0      0      1
+C3      CIRCULAR  0.8    0      0      0      1
+
+[TIMESERIES]
+;;Name     Time   Value (mm/h)
+TS_LLUVIA  0:00   0
+TS_LLUVIA  0:05   10
+TS_LLUVIA  0:10   30
+TS_LLUVIA  0:15   60
+TS_LLUVIA  0:20   90
+TS_LLUVIA  0:25   45
+TS_LLUVIA  0:30   20
+TS_LLUVIA  0:35   10
+TS_LLUVIA  0:40   5
+TS_LLUVIA  0:45   0
+
+[REPORT]
+INPUT      NO
+CONTROLS   NO
+SUBCATCHMENTS ALL
+NODES ALL
+LINKS ALL
