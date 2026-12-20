@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/hs-core",
+    "crates/hs-model",
+    "crates/hs-project",
+    "crates/swmm-sys",
+    "crates/hs-network",
+    #"apps/desktop",
+    #"apps/cli",
+    #"apps/worker",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary-Personal"
+publish = false
+rust-version = "1.85"
+
+[workspace.dependencies]
+hs-core = { path = "crates/hs-core" }
+hs-model = { path = "crates/hs-model" }
+hs-project = { path = "crates/hs-project" }
+swmm-sys = { path = "crates/swmm-sys" }
+hs-network = { path = "crates/hs-network" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
+egui_dock = "0.23"
+rfd = "0.18"
+cc = "1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = "line-tables-only"
