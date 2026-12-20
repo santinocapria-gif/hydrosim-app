@@ -9,6 +9,8 @@ members = [
     "crates/hs-gis",
     "crates/hs-terrain",
     "crates/hs-render",
+    "crates/hs-vector",
+    "crates/hs-cad",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -30,6 +32,8 @@ hs-network = { path = "crates/hs-network" }
 hs-gis = { path = "crates/hs-gis" }
 hs-terrain = { path = "crates/hs-terrain" }
 hs-render = { path = "crates/hs-render" }
+hs-vector = { path = "crates/hs-vector" }
+hs-cad = { path = "crates/hs-cad" }
 
 anyhow = "1"
 thiserror = "2"

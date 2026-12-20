@@ -1,0 +1,20 @@
+[package]
+name = "hs-cad"
+description = "Importación de DXF/DWG (acadrust, MPL-2.0) a geometría vectorial de HYDROSIM."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-vector.workspace = true
+tracing.workspace = true
+acadrust = { version = "0.6.9", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

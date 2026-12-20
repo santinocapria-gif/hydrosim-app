@@ -134,3 +134,35 @@ fn terrain_metadata_roundtrip() {
     assert_eq!(o.project, p);
     o.store.close().unwrap();
 }
+
+#[test]
+fn vector_layers_roundtrip() {
+    use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Project::new("V");
+    let mut v = VectorLayer::new("Catastro", "EPSG:5347".into(), "WKT".into());
+    v.push(
+        FeatureClass::Building,
+        "EDIFICIOS".into(),
+        Geometry::Polygon {
+            exterior: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 5.0, 0.0]],
+            holes: vec![],
+        },
+        false,
+    );
+    v.push(
+        FeatureClass::Breakline,
+        "CORDON".into(),
+        Geometry::LineString(vec![[0.0, 0.0, 1.5], [3.0, 4.0, 1.6]]),
+        true,
+    );
+    v.import_report.push("2 entidades convertidas".into());
+    p.vectors.push(v);
+    p.validate().unwrap();
+    let mut s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    s.save(&p).unwrap();
+    s.close().unwrap();
+    let o = ProjectStore::open(&pkg(&d)).unwrap();
+    assert_eq!(o.project, p);
+    o.store.close().unwrap();
+}

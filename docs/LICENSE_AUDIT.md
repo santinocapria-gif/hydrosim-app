@@ -18,7 +18,8 @@ Contexto: uso personal, no comercial, distribución no prevista. Aun así se man
 | spade | MIT / Apache-2.0 | [P] | Rust (TIN) | Aviso | ✅ (Fase 2) |
 | sha2, rayon | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ (Fase 2) |
 | glam, bytemuck, pollster (tests) | MIT / Apache-2.0 / Zlib | [P] | Rust | Aviso | ✅ (Fase 2) |
-| acadrust | MPL-2.0 | [V] docs.rs | Rust | Cambios a *sus* archivos deben publicarse bajo MPL; nuestro código no se contamina | ✅ |
+| acadrust 0.6.9 | MPL-2.0 | [V] Cargo.toml del crate | Rust (`hs-cad`, sin features por defecto) | Cambios a *sus* archivos deben publicarse bajo MPL; nuestro código no se contamina. No se modifica | ✅ (Fase 2) |
+| Dependencias de acadrust: nom, oem_cp, phf, byteorder, encoding_rs, memmap2, ryu, whichever | MIT / Apache-2.0 / BSD-3 (encoding_rs) / BSL-1.0 (ryu, alternativa) | [V] `cargo metadata` | Rust | Aviso | ✅ (Fase 2) |
 | uuid, chrono, clap, anyhow, thiserror, serde_json, tempfile, cc | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ (Fase 1) |
 | rfd (diálogos nativos) | MIT | [P] | Rust | Aviso | ✅ (Fase 1) |
 | Typst | Apache-2.0 | [P] | Rust | Aviso, NOTICE | ✅ |

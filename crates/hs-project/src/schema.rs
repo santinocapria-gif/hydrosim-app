@@ -4,7 +4,7 @@ use hs_core::{HsError, HsResult};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Versión de esquema que escribe esta compilación.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Migraciones: índice i lleva de la versión i a la i+1.
 const MIGRATIONS: &[&str] = &[
@@ -41,6 +41,14 @@ const MIGRATIONS: &[&str] = &[
     // este mismo esquema; los rasters viven en `terrain/` dentro del paquete.
     r#"
     CREATE TABLE terrain (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    "#,
+    // 2 -> 3 (Fase 2): capas vectoriales (CAD importado y dibujo propio).
+    r#"
+    CREATE TABLE vector_layer (
         id   TEXT PRIMARY KEY NOT NULL,
         ord  INTEGER NOT NULL,
         json TEXT NOT NULL
@@ -136,6 +144,11 @@ mod tests {
         assert_eq!(current_version(&c).unwrap(), SCHEMA_VERSION);
         c.execute("INSERT INTO terrain(id,ord,json) VALUES('a',0,'{}')", [])
             .unwrap();
+        c.execute(
+            "INSERT INTO vector_layer(id,ord,json) VALUES('a',0,'{}')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

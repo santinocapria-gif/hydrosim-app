@@ -304,15 +304,25 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
         )
         .map_err(db)?;
     }
+    tx.execute("DELETE FROM vector_layer", []).map_err(db)?;
+    for (ord, v) in p.vectors.iter().enumerate() {
+        let json = serde_json::to_string(v).map_err(|e| HsError::InvalidInput(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO vector_layer(id,ord,json) VALUES(?1,?2,?3)",
+            params![v.id.to_string(), ord as i64, json],
+        )
+        .map_err(db)?;
+    }
     tx.execute(
         "INSERT INTO operation_log(time_utc,operation,detail) VALUES(?1,?2,?3)",
         params![
             Utc::now().to_rfc3339(),
             op,
             format!(
-                "{} escenarios, {} terrenos",
+                "{} escenarios, {} terrenos, {} capas vectoriales",
                 p.scenarios.len(),
-                p.terrains.len()
+                p.terrains.len(),
+                p.vectors.len()
             )
         ],
     )
@@ -380,10 +390,23 @@ fn read_project(conn: &Connection) -> HsResult<Project> {
                 .map_err(|e| HsError::CorruptProject(format!("terreno ilegible: {e}")))?,
         );
     }
+    let mut st = conn
+        .prepare("SELECT json FROM vector_layer ORDER BY ord")
+        .map_err(db)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut vectors = Vec::new();
+    for row in rows {
+        let json = row.map_err(db)?;
+        vectors.push(
+            serde_json::from_str(&json)
+                .map_err(|e| HsError::CorruptProject(format!("capa vectorial ilegible: {e}")))?,
+        );
+    }
     Ok(Project {
         info,
         scenarios,
         terrains,
+        vectors,
     })
 }
 
