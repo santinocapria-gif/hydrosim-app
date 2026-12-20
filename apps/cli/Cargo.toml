@@ -1,0 +1,22 @@
+[package]
+name = "hydrosim-cli"
+description = "Ejecución headless de HYDROSIM: proyectos, validación y benchmarks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hydrosim"
+path = "src/main.rs"
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-project.workspace = true
+hs-network.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

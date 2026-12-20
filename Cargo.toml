@@ -6,9 +6,9 @@ members = [
     "crates/hs-project",
     "crates/swmm-sys",
     "crates/hs-network",
-    #"apps/desktop",
-    #"apps/cli",
-    #"apps/worker",
+    "apps/desktop",
+    "apps/cli",
+    "apps/worker",
 ]
 
 [workspace.package]
