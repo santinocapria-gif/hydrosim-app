@@ -29,10 +29,11 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-core` errores, logging, balance de masa
 - `crates/hs-model` modelo de dominio (datos puros)
 - `crates/hs-project` persistencia `.hsim` (SQLite, migraciones, backups, recuperación)
-- `crates/swmm-sys` FFI SWMM · `crates/hs-network` API segura
+- `crates/swmm-sys` FFI SWMM · `crates/hs-network` API segura, lectura y escritura de `.inp`
 - `crates/hs-gis` GDAL/PROJ · `crates/hs-terrain` DEM/TIN · `crates/hs-render` 3D wgpu
 - `crates/hs-terrain/src/hydro.rs` análisis topográfico (D8, depresiones, cuencas): no es hidráulica
 - `crates/hs-hydrology` tormentas, infiltración (= SWMM), lluvia neta sin tránsito
+- `crates/hs-coupling` superficie 2D + red en una corrida (bocas, ubicación, balance conjunto)
 - `crates/hs-mesh` malla cartesiana · `crates/hs-surface` solver 2D · `crates/hs-simulation` corrida, resultados y protocolo del worker
 - `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
 - `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

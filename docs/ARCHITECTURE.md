@@ -186,6 +186,16 @@ para cada ventana Δt_1D (p.ej. 1 s):
 ```
 Riesgos: oscilaciones con retraso de un paso → relajación/amortiguación configurable y límite de Δt_1D; validar con EA test 8A [I].
 
+Estado (Fase 5, `hs-coupling`):
+- **Ubicación**: cada sumidero, tapa y descarga al terreno va a la celda que la contiene; si está bloqueada, a la libre más cercana (hasta 3 celdas, con aviso).
+- **Caudal de la boca**: menor entre vertedero y orificio según HEC-22, con `√(ΔH/d)` cuando el nodo está en carga (aproximación).
+- **Límites por subpaso**: el agua de la celda y el volumen que iguala los dos niveles. La carga del nodo se estima con lo ya entregado en la ventana; por eso no hace falta relajación.
+- **Paso de la red**: 0,2 veces el menor entre el límite de la onda en los conductos y el de la oscilación cámara–conducto. Se puede fijar en el modelo.
+- **SWMM integra el caudal lateral por trapecios**: la mitad del volumen de una ventana entra en el paso siguiente. Ese volumen figura como agua en tránsito.
+- **Cámaras** como almacenamientos de área real y conductos divididos en tramos de hasta 10 m (ADR-017).
+- **Desbordes**: los nodos comunicados pueden superar la tapa y el agua sale por la boca. En los demás se pierde, y se informa cuánto y dónde.
+- **Balance**: el volumen que cambia en la celda es el que se anota para la red; el intercambio no crea ni pierde agua. El error restante es el de SWMM.
+
 ## 7. Hidrología
 - Modo **distribuido** (rain-on-grid): lluvia uniforme (MVP) → por celda: almacenamiento en depresiones → infiltración (método por material) → lluvia neta como fuente en el SWE.
 - Modo **agregado**: subcuencas SWMM (reservorio no lineal) descargando a nodos o a celdas 2D.
@@ -197,7 +207,7 @@ Riesgos: oscilaciones con retraso de un paso → relajación/amortiguación conf
 - Resultados: arrays por variable (h, u, v, η) chunked en (t, y, x) con compresión; máximos/tiempo de llegada/duración calculados en línea; red 1D como series temporales por elemento. Nunca se cargan todos los pasos en RAM.
 - Checkpoints periódicos → reanudar o diagnosticar una corrida fallida.
 
-Estado (Fase 4): `hs-simulation` incluye preparación, corrida, resultados y protocolo (JSON por línea en stdout; el trabajo entra por stdin). La interfaz usa de ese crate sólo la vista previa de malla, la lectura y el protocolo: toda corrida va en el worker. Resultados en GeoTIFF (ADR-016). Sin checkpoints.
+Estado (Fases 4 y 5): `hs-simulation` incluye preparación, corrida, resultados y protocolo (JSON por línea en stdout; el trabajo entra por stdin). La interfaz usa de ese crate sólo la vista previa de malla, la lectura y el protocolo: toda corrida va en el worker. Resultados en GeoTIFF (ADR-016). Sin checkpoints.
 
 ## 9. Visualización 3D (hs-render)
 - Terreno: tiles con LOD (quadtree), exageración vertical uniforme, sombreado de pendiente.

@@ -63,6 +63,27 @@ En MacDonald supercrítico el error casi deja de bajar al refinar. Con 200 celda
 | `hs-simulation` | proyecto → resultados en disco: volumen de los mapas = balance, integral del hidrograma = volumen salido, corridas incompletas no listadas, capas en otro CRS | Lo guardado es lo calculado |
 | `hs-project` | migración a v5, modelo 2D ida y vuelta exacta | No se guardan modelos inconsistentes |
 
+## Cobertura agregada en Fase 5
+| Caso (`crates/hs-coupling/tests`) | Resultado | Qué ejercita |
+|---|---|---|
+| Vaciado por orificio y por vertedero contra la solución exacta | dentro de 3 % | leyes de captación |
+| Dos cubetas unidas por un conducto | mismo nivel (< 2 mm), sin oscilar; error 0,78 % | paso en los dos sentidos |
+| Conducto tapado: todo el caudal sale por la tapa | caudal dentro de 1 %; error 0,65 % | excedencia |
+| Captación aguas arriba y descarga sobre el terreno | se conserva en cada tramo | descarga a la superficie |
+| Evento completo: lluvia, red en carga y vaciado | error 0,006 % (criterio 0,5 %) | balance conjunto |
+| Mismo caso con pasos de 1, 0,5 y 0,25 s | la diferencia baja con el paso | convergencia |
+
+El segundo y el tercero son llenados bruscos de conductos secos, el caso más exigente para SWMM: superan el criterio de 0,5 % de la hoja de ruta y se aceptan hasta 1 %.
+
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-network` | caudal con Manning a superficie libre y en carga, obstrucción, cierre, tapas, división en tramos, ida y vuelta de todos los elementos, `.inp` ajenos, rutas con acentos | El motor recibe la red dibujada |
+| `hs-coupling::layout` | bocas en celdas bloqueadas o fuera del dominio, tapas que no coinciden con el terreno | Los problemas de ubicación se avisan |
+| `hs-simulation` | integral de las tablas = volúmenes del resumen, red desconectada = sin red, red en otro CRS y con caudal propio, corridas de la Fase 4 legibles | Lo guardado es lo calculado |
+| `hs-project` | migración a v6, red ida y vuelta exacta | No se pierden datos |
+
+**Pendiente para declarar validado el acoplamiento**: EA test 8A y comparación con otro motor.
+
 **Pendiente para declarar validado el solver**: EA 2D benchmarks 1–8 (sus datos no están en el repositorio) y comparación con otro motor (Fase 7).
 
 Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).

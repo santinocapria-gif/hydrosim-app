@@ -38,6 +38,8 @@ Complejidad relativa: S (días) · M (1–2 semanas) · L (3–6 semanas) · XL 
 
 Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cumplidos. **Falta para cerrarla**: EA tests 1–8 (requieren sus datos) y el solver inercial local.
 
+Estado de la Fase 5: elementos, `.inp`, acoplamiento, desbordes, obstrucciones y fallas cumplidos; error conjunto 0,006 % en el evento de prueba, hasta 0,8 % en llenados bruscos. **Falta para cerrarla**: EA test 8A (requiere sus datos).
+
 Nota: la Fase 7 no es la primera validación; cada fase valida su propio incremento. Fase 7 consolida y compara contra motores externos.
 
 ## MVP (fin de Fase 6 recortada)

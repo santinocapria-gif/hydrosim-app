@@ -70,3 +70,13 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Razones**: se abren directamente en QGIS para revisar el solver, sin dependencia nueva; la app muestra un instante por vez.
 - **Límite**: hasta 1000 instantes por corrida. Leer una celda en todo el tiempo obliga a abrir todos los archivos.
 - **Revisar** en Fase 6, cuando la línea de tiempo y la vista 3D necesiten lectura por bloques.
+
+## ADR-017 Representación de la red en SWMM
+- **Decisión**: cámaras como `STORAGE` de área constante, `SURCHARGE_METHOD SLOT`, conductos divididos en tramos de hasta 10 m y paso fijo.
+- **Razones** (medido en `hs-coupling/tests` y `hs-network/tests`):
+  - En una `JUNCTION`, SWMM usa un área ficticia que no figura en su volumen; el acoplamiento necesita saber cuánta agua hay en cada nodo.
+  - Con `EXTRAN`, un conducto lleno sigue aportando superficie libre a un `STORAGE` y el agua que sube no se cuenta: 3,1 % de error con un conducto tapado, contra 0,65 % con `SLOT` (tramos de 10 m).
+  - El volumen perdido al llenar un conducto seco es proporcional al largo del tramo: 1,6 / 0,65 / 0,32 % con 40 / 10 / 5 m.
+- **Costo**: con `SLOT` la sección en carga crece con la presión y la pérdida por fricción sale hasta 5 % menor que Manning. Con `EXTRAN` coincide (0,03 %), pero se priorizó conservar el agua.
+- **Captación**: ecuaciones de HEC-22 (las mismas que usa SWMM 5.2), con el tirante del modelo 2D en vez de las fórmulas de eficiencia en pendiente.
+- **Revisar** en Fase 7, con el EA test 8A.
