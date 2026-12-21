@@ -19,6 +19,7 @@ enum Tab {
     View2D,
     View3D,
     Hydrology,
+    Network,
     Surface,
     Properties,
     Simulation,
@@ -35,6 +36,7 @@ impl Tab {
             Tab::View2D => "Vista 2D",
             Tab::View3D => "Vista 3D",
             Tab::Hydrology => "Hidrología",
+            Tab::Network => "Red de drenaje",
             Tab::Surface => "Superficie 2D",
             Tab::Properties => "Propiedades",
             Tab::Simulation => "Simulación",
@@ -104,6 +106,7 @@ pub(crate) struct AppState {
     pub(crate) terrain: crate::terrain_ui::TerrainUi,
     pub(crate) vector: crate::vector_ui::VectorUi,
     pub(crate) hydro: crate::hydro_ui::HydroUi,
+    pub(crate) network: crate::network_ui::NetworkUi,
     pub(crate) surface: crate::surface_ui::SurfaceUi,
     modal: Modal,
     log: Vec<LogLine>,
@@ -132,6 +135,7 @@ impl AppState {
             terrain: crate::terrain_ui::TerrainUi::default(),
             vector: crate::vector_ui::VectorUi::default(),
             hydro: crate::hydro_ui::HydroUi::default(),
+            network: crate::network_ui::NetworkUi::default(),
             surface: crate::surface_ui::SurfaceUi::default(),
             modal: Modal::None,
             log: Vec::new(),
@@ -252,6 +256,7 @@ impl AppState {
         self.terrain.active = project.terrains.first().map(|t| t.id);
         self.vector = crate::vector_ui::VectorUi::default();
         self.hydro = crate::hydro_ui::HydroUi::default();
+        self.network = crate::network_ui::NetworkUi::default();
         self.surface = crate::surface_ui::SurfaceUi::default();
         self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
@@ -297,6 +302,7 @@ impl AppState {
         self.terrain = crate::terrain_ui::TerrainUi::default();
         self.vector = crate::vector_ui::VectorUi::default();
         self.hydro = crate::hydro_ui::HydroUi::default();
+        self.network = crate::network_ui::NetworkUi::default();
         self.surface = crate::surface_ui::SurfaceUi::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
@@ -443,6 +449,7 @@ impl AppState {
             });
             ui.menu_button("Terreno", |ui| crate::terrain_ui::menu(self, ui));
             ui.menu_button("Geometría", |ui| crate::vector_ui::menu(self, ui));
+            ui.menu_button("Red", |ui| crate::network_ui::menu(self, ui));
             ui.menu_button("Simulación", |ui| {
                 if ui.button("Ejecutar red SWMM (.inp)…").clicked() {
                     self.run_swmm();
@@ -667,10 +674,13 @@ impl eframe::App for HydrosimApp {
                 ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
                 (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z), redo)
             });
-            if undo {
-                crate::vector_ui::undo_redo(st, true);
-            } else if redo {
-                crate::vector_ui::undo_redo(st, false);
+            if undo || redo {
+                // Deshace lo que se está editando en la Vista 2D.
+                if crate::network_ui::editing(st) {
+                    crate::network_ui::undo_redo(st, undo);
+                } else {
+                    crate::vector_ui::undo_redo(st, undo);
+                }
             }
         }
 
@@ -712,6 +722,7 @@ impl eframe::App for HydrosimApp {
         self.state.modals(&ctx);
         crate::terrain_ui::modals(&mut self.state, &ctx);
         crate::vector_ui::modals(&mut self.state, &ctx);
+        crate::network_ui::modals(&mut self.state, &ctx);
     }
 
     fn on_exit(&mut self) {
@@ -745,15 +756,22 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::ProjectTree => project_tree(app, ui),
             Tab::Properties => {
-                properties(app, ui);
-                crate::terrain_ui::properties(app, ui);
-                crate::vector_ui::properties(app, ui);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Primero lo que se está editando en la Vista 2D.
+                        crate::network_ui::properties(app, ui);
+                        properties(app, ui);
+                        crate::terrain_ui::properties(app, ui);
+                        crate::vector_ui::properties(app, ui);
+                    });
             }
             Tab::Simulation => simulation(app, ui),
             Tab::Activity => activity(app, ui),
             Tab::View2D => crate::terrain_ui::view2d(app, ui),
             Tab::View3D => crate::terrain_ui::view3d(app, ui, self.render_state),
             Tab::Hydrology => crate::hydro_ui::panel(app, ui),
+            Tab::Network => crate::network_ui::panel(app, ui),
             Tab::Surface => crate::surface_ui::panel(app, ui),
             Tab::Layers => crate::terrain_ui::layers_panel(app, ui),
             Tab::Results => crate::surface_ui::results(app, ui),
@@ -829,7 +847,11 @@ fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 "Modelos 2D",
                 p.surface_models.iter().map(|s| &s.name).collect(),
             );
-            ui.label(RichText::new("Red de drenaje — Fase 5").color(theme::MUTED));
+            names(
+                ui,
+                "Redes de drenaje",
+                p.networks.iter().map(|n| &n.name).collect(),
+            );
         });
 }
 
@@ -916,7 +938,7 @@ fn properties(app: &mut AppState, ui: &mut egui::Ui) {
 fn simulation(app: &mut AppState, ui: &mut egui::Ui) {
     ui.label(RichText::new("Red de drenaje 1D — EPA SWMM 5.2.4").strong());
     ui.label(
-        RichText::new("Ejecuta un .inp existente en el proceso worker. La red editable se construye en Fase 5.")
+        RichText::new("Ejecuta un .inp existente tal como está, sin superficie. La red del proyecto se simula desde Superficie 2D.")
             .color(theme::MUTED),
     );
     let running = app.swmm.rx.is_some();
@@ -1004,7 +1026,13 @@ fn activity(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn default_layout() -> DockState<Tab> {
-    let mut d = DockState::new(vec![Tab::View2D, Tab::View3D, Tab::Hydrology, Tab::Surface]);
+    let mut d = DockState::new(vec![
+        Tab::View2D,
+        Tab::View3D,
+        Tab::Hydrology,
+        Tab::Network,
+        Tab::Surface,
+    ]);
     let s = d.main_surface_mut();
     let [center, _left] =
         s.split_left(NodeIndex::root(), 0.18, vec![Tab::ProjectTree, Tab::Layers]);

@@ -1435,6 +1435,7 @@ dependencies = [
  "hs-gis",
  "hs-mesh",
  "hs-model",
+ "hs-network",
  "hs-surface",
  "hs-terrain",
  "serde",

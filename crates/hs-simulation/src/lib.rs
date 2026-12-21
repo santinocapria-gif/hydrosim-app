@@ -12,6 +12,8 @@ pub mod protocol;
 pub mod results;
 mod run;
 
+/// Lectura y escritura de redes en el formato de SWMM.
+pub use hs_network::inp;
 pub use prepare::{Job, Prepared, PreparedNetwork, prepare};
 pub use results::{Field, NetworkSummary, Run, Summary, list_runs};
 pub use run::{Progress, run};

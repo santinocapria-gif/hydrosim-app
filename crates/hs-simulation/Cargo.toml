@@ -14,6 +14,7 @@ hs-terrain.workspace = true
 hs-mesh.workspace = true
 hs-surface.workspace = true
 hs-coupling.workspace = true
+hs-network.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

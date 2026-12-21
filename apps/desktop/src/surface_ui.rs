@@ -125,6 +125,8 @@ pub(crate) struct SurfaceUi {
     tex: Option<(MapKey, f64, TextureHandle)>,
     series: Option<(PathBuf, Vec<String>, Vec<Vec<f64>>)>,
     curve: usize,
+    /// Resultados de la red en vez de los de la superficie.
+    network_results: bool,
 }
 
 impl Default for SurfaceUi {
@@ -148,6 +150,7 @@ impl Default for SurfaceUi {
             tex: None,
             series: None,
             curve: 0,
+            network_results: false,
         }
     }
 }
@@ -167,6 +170,12 @@ pub(crate) fn running(app: &AppState) -> bool {
 pub(crate) fn busy(app: &AppState) -> bool {
     let s = &app.surface;
     s.run.is_some() || s.preview_job.is_some() || s.map_job.is_some()
+}
+
+/// Corrida elegida en Resultados, si se muestra en la vista 2D.
+pub(crate) fn shown_run(app: &AppState) -> Option<&Run> {
+    let s = &app.surface;
+    s.runs.as_ref()?.get(s.shown).filter(|_| s.show_map)
 }
 
 pub(crate) fn status(app: &AppState) -> Option<String> {
@@ -233,7 +242,11 @@ fn poll_run(app: &mut AppState) {
                 app.surface.run = None;
                 match Run::open(&dir) {
                     Ok(run) => {
-                        let e = run.summary.balance.relative_error;
+                        let s = &run.summary;
+                        let e = s
+                            .network
+                            .as_ref()
+                            .map_or(s.balance.relative_error, |n| n.balance.relative_error);
                         app.push_log(
                             Level::Info,
                             format!(
@@ -477,7 +490,7 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
-fn combo<T: PartialEq + Copy>(
+pub(crate) fn combo<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     v: &mut T,
@@ -600,6 +613,31 @@ fn editor(
             items.extend(p.storms.iter().map(|s| (Some(s.id), s.name.clone())));
             combo(ui, ("storm", id), &mut m.storm, &items);
             ui.end_row();
+
+            ui.label("Red de drenaje");
+            let mut items = vec![(None, "(sin red)".to_string())];
+            items.extend(p.networks.iter().map(|n| (Some(n.id), n.name.clone())));
+            combo(ui, ("network", id), &mut m.network, &items);
+            ui.end_row();
+
+            if m.network.is_some() {
+                ui.label("Paso de la red");
+                ui.horizontal(|ui| {
+                    let mut auto = m.network_step_s.is_none();
+                    if ui.checkbox(&mut auto, "automático").changed() {
+                        m.network_step_s = (!auto).then_some(0.5);
+                    }
+                    if let Some(dt) = &mut m.network_step_s {
+                        ui.add(
+                            egui::DragValue::new(dt)
+                                .range(0.01..=60.0)
+                                .speed(0.01)
+                                .suffix(" s"),
+                        );
+                    }
+                });
+                ui.end_row();
+            }
 
             ui.label("Duración");
             unit_drag(ui, &mut m.duration_s, MIN, " min", 1e5, 1.0);
@@ -750,7 +788,7 @@ fn condition(ui: &mut egui::Ui, c: &mut BoundaryCondition, inflow: bool) {
 }
 
 /// Tabla tiempo–valor; mantiene los tiempos crecientes.
-fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, min: f64) {
+pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, min: f64) {
     let mut drop = None;
     egui::Grid::new("series").num_columns(3).show(ui, |ui| {
         ui.label(muted("Tiempo [min]"));
@@ -911,7 +949,7 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
                 }
             ));
             ui.label(muted(format!(
-                "Agua en superficie {:.1} m³ · error de volumen {:.1e}",
+                "Agua en el modelo {:.1} m³ · error de volumen {:.1e}",
                 p.storage_m3, p.relative_error
             )));
         } else {
@@ -942,6 +980,14 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
             ui.label(format!(
                 "{n}: {f} caras ({:.1} m)",
                 *f as f64 * v.data.grid.dx
+            ));
+        }
+        if let Some(n) = &v.data.network {
+            ui.label(format!(
+                "Red: {} bocas y {} descargas al terreno · paso {:.2} s",
+                n.layout.connections.len(),
+                n.layout.outfalls.len(),
+                n.step_s
             ));
         }
         for w in &v.data.warnings {
@@ -1003,6 +1049,23 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
             ui.label(format!("{:.1} min", sm.times[s.frame] / MIN));
         });
     }
+    if let Some(n) = &sm.network {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut s.network_results, false, "Superficie");
+            ui.selectable_value(&mut s.network_results, true, format!("Red: {}", n.name));
+        });
+        if s.network_results {
+            ui.separator();
+            let height = ui.available_height();
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .id_salt("net_results_scroll")
+                .show(ui, |ui| {
+                    crate::network_ui::results(&mut app.network, ui, run, n, height)
+                });
+            return;
+        }
+    }
     if s.series.as_ref().is_none_or(|x| x.0 != run.dir) {
         let (h, c) = run.series().unwrap_or_default();
         s.series = Some((run.dir.clone(), h, c));
@@ -1032,7 +1095,7 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
                     s.curve = s.curve.min(items.len() - 1);
                     combo(ui, "curve", &mut s.curve, &items);
                     if let Some(q) = cols.get(7 + s.curve) {
-                        line_plot(ui, "Caudal [m³/s]", &cols[0], q);
+                        line_plot(ui, "Caudal [m³/s]", "m³/s", &cols[0], q, true);
                     }
                 });
             });
@@ -1068,6 +1131,10 @@ fn summary_table(ui: &mut egui::Ui, run: &Run) {
                     ("Celdas activas", thousands(s.active_cells as f64)),
                 ),
                 (
+                    ("Desde la red", m3(b.from_network)),
+                    ("Hacia la red", m3(b.to_network)),
+                ),
+                (
                     ("Error de volumen", format!("{:.1e}", b.relative_error)),
                     ("Pasos", format!("{} (dt mín. {:.3} s)", s.steps, s.dt_min)),
                 ),
@@ -1086,7 +1153,15 @@ fn summary_table(ui: &mut egui::Ui, run: &Run) {
 }
 
 /// Curva en función del tiempo, con lectura bajo el cursor.
-fn line_plot(ui: &mut egui::Ui, label: &str, t: &[f64], v: &[f64]) {
+/// `zero`: la escala incluye el cero y la curva arranca de él.
+pub(crate) fn line_plot(
+    ui: &mut egui::Ui,
+    label: &str,
+    unit: &str,
+    t: &[f64],
+    v: &[f64],
+    zero: bool,
+) {
     let size = egui::vec2(ui.available_width().clamp(280.0, 620.0), 170.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -1095,8 +1170,13 @@ fn line_plot(ui: &mut egui::Ui, label: &str, t: &[f64], v: &[f64]) {
         rect.max - egui::vec2(12.0, 32.0),
     );
     let t_end = t.last().copied().unwrap_or(0.0) / MIN;
-    let hi = v.iter().copied().fold(0.0, f64::max);
-    let lo = v.iter().copied().fold(0.0, f64::min);
+    let start = if zero {
+        0.0
+    } else {
+        v.first().copied().unwrap_or(0.0)
+    };
+    let hi = v.iter().copied().fold(start, f64::max);
+    let lo = v.iter().copied().fold(start, f64::min);
     let ink = ui.visuals().text_color();
     let font = egui::FontId::proportional(11.0);
     let text = |at, align, s: String, c| {
@@ -1112,7 +1192,7 @@ fn line_plot(ui: &mut egui::Ui, label: &str, t: &[f64], v: &[f64]) {
         text(
             plot.center(),
             egui::Align2::CENTER_CENTER,
-            "Sin caudal".into(),
+            if zero { "Sin caudal" } else { "Sin cambios" }.into(),
             theme::MUTED,
         );
         return;
@@ -1152,7 +1232,9 @@ fn line_plot(ui: &mut egui::Ui, label: &str, t: &[f64], v: &[f64]) {
         "Tiempo [min]".into(),
         ink,
     );
-    let pts: Vec<_> = std::iter::once(egui::pos2(x(0.0), y(0.0)))
+    let pts: Vec<_> = zero
+        .then(|| egui::pos2(x(0.0), y(0.0)))
+        .into_iter()
         .chain(t.iter().zip(v).map(|(t, v)| egui::pos2(x(t / MIN), y(*v))))
         .collect();
     p.add(egui::Shape::line(pts, Stroke::new(2.0, theme::ACCENT)));
@@ -1170,7 +1252,7 @@ fn line_plot(ui: &mut egui::Ui, label: &str, t: &[f64], v: &[f64]) {
                 Stroke::new(1.0, Color32::from_gray(120)),
             );
             p.circle_filled(at, 4.0, theme::ACCENT);
-            resp.on_hover_text_at_pointer(format!("{:.1} min\n{:.4} m³/s", t[k] / MIN, v[k]));
+            resp.on_hover_text_at_pointer(format!("{:.1} min\n{:.4} {unit}", t[k] / MIN, v[k]));
         }
     }
 }
