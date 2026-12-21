@@ -1,5 +1,5 @@
 use hs_gis::{Crs, GeoTransform, Raster};
-use hs_terrain::hydro::{NONE, analyze, outline};
+use hs_terrain::hydro::{Basin, Basins, NONE, analyze, basin_polygons, outline};
 
 fn raster(w: usize, h: usize, cell: f64, f: impl Fn(usize, usize) -> f32) -> Raster {
     let data = (0..w * h).map(|c| f(c % w, c / w)).collect();
@@ -145,4 +145,59 @@ fn needs_metric_crs() {
     assert!(analyze(&r).is_err());
     r.crs = None;
     assert!(analyze(&r).is_err());
+}
+
+/// Las cuencas pasadas a polígonos (con huecos) conservan el área de celdas.
+#[test]
+fn basin_polygons_keep_cell_area() {
+    let r = rough();
+    let a = analyze(&r).unwrap();
+    let b = a.delineate(&r, 400.0).unwrap();
+    let polys = basin_polygons(&r, &b);
+    assert_eq!(polys.len(), b.basins.len());
+    for (b, parts) in b.basins.iter().zip(&polys) {
+        assert!(!parts.is_empty());
+        let s: f64 = parts
+            .iter()
+            .map(|p| area(&p.exterior) - p.holes.iter().map(|h| area(h)).sum::<f64>())
+            .sum();
+        assert!((s - b.area_m2).abs() < 1e-6, "{s} ≠ {}", b.area_m2);
+    }
+}
+
+/// Anillo de 5×5 con hueco de 3×3: un polígono y un hueco.
+#[test]
+fn hole_is_assigned_to_its_polygon() {
+    let r = raster(9, 7, 1.0, |_, _| 0.0);
+    let inside = |x: usize, y: usize| {
+        (1..6).contains(&x) && (1..6).contains(&y) && !((2..5).contains(&x) && (2..5).contains(&y))
+    };
+    let label = (0..63)
+        .map(|c| if inside(c % 9, c / 9) { 0 } else { NONE })
+        .collect();
+    let b = Basins {
+        label,
+        basins: vec![Basin {
+            outlet_cell: 10,
+            outlet: [0.0, 0.0],
+            area_m2: 16.0,
+        }],
+        unassigned_m2: 0.0,
+    };
+    let p = &basin_polygons(&r, &b)[0];
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].holes.len(), 1);
+    assert_eq!((area(&p[0].exterior), area(&p[0].holes[0])), (25.0, 9.0));
+}
+
+/// Ladera hacia el este con leve caída al sur: el agua sale por el borde
+/// este; no se junta en un falso colector a lo largo del borde del DEM.
+#[test]
+fn slope_leaves_through_the_edge() {
+    let r = raster(8, 6, 1.0, |x, y| 20.0 - x as f32 - 0.25 * y as f32);
+    let a = analyze(&r).unwrap();
+    for y in 0..6 {
+        let c = y * 8 + 7;
+        assert_eq!((a.receiver[c], a.accumulation[c]), (NONE, 8), "fila {y}");
+    }
 }

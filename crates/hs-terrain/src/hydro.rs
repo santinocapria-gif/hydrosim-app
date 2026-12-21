@@ -6,7 +6,7 @@
 //! Geosciences* 62). Direcciones D8 (O'Callaghan y Mark, 1984) sobre la
 //! superficie llena; en zonas planas se sigue el orden del llenado, que
 //! siempre conduce a una salida. El borde del DEM y las celdas junto a NoData
-//! son salidas.
+//! son salidas, y allí la pendiente se prolonga hacia afuera.
 
 use hs_core::{HsError, HsResult};
 use hs_gis::Raster;
@@ -83,6 +83,24 @@ fn neighbors(c: usize, w: usize, h: usize) -> impl Iterator<Item = (usize, bool)
         (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64)
             .then(|| (ny as usize * w + nx as usize, *dx != 0 && *dy != 0))
     })
+}
+
+/// Mayor pendiente hacia fuera del terreno (borde o NoData), prolongando la
+/// que hay entre la celda opuesta y `c`.
+fn outward_slope(z: &[f32], c: usize, w: usize, h: usize, dx: f64, dy: f64) -> f64 {
+    let at = |x: i64, y: i64| {
+        (x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
+            .then(|| z[y as usize * w + x as usize])
+            .filter(|v| !v.is_nan())
+    };
+    let (x, y) = ((c % w) as i64, (c / w) as i64);
+    NB.iter()
+        .filter(|(i, j)| at(x + i, y + j).is_none())
+        .filter_map(|(i, j)| {
+            let d = (*i as f64 * dx).hypot(*j as f64 * dy);
+            at(x - i, y - j).map(|o| (o as f64 - z[c] as f64) / d)
+        })
+        .fold(0.0, f64::max)
 }
 
 /// Analiza el DEM. Requiere CRS proyectado en metros (áreas y volúmenes).
@@ -169,6 +187,12 @@ pub fn analyze(r: &Raster) -> HsResult<FlowAnalysis> {
             if s > best.0 {
                 best = (s, k as u32);
             }
+        }
+        // Celda de borde: hacia afuera se prolonga la pendiente que trae desde
+        // la celda opuesta. Si es la mayor, el agua sale; si no, se formaría
+        // un falso colector a lo largo del borde del DEM.
+        if parent[c] == NONE && outward_slope(&filled, c, w, h, dx, dy) >= best.0 {
+            best.1 = NONE;
         }
         receiver[c] = best.1;
     }
@@ -338,19 +362,109 @@ impl FlowAnalysis {
 pub fn outline(r: &Raster, inside: impl Fn(usize) -> bool) -> Vec<Vec<[f64; 2]>> {
     let (w, h) = (r.width as i64, r.height as i64);
     let at = |x: i64, y: i64| x >= 0 && y >= 0 && x < w && y < h && inside((y * w + x) as usize);
+    cell_rings([0, 0, w - 1, h - 1], at)
+        .iter()
+        .map(|(_, ring)| to_crs(r, ring))
+        .collect()
+}
+
+/// Parte de una cuenca como polígono, en coordenadas del CRS.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polygon {
+    pub exterior: Vec<[f64; 2]>,
+    pub holes: Vec<Vec<[f64; 2]>>,
+}
+
+/// Polígonos de cada cuenca. Una cuenca puede dar varios: D8 conecta en
+/// diagonal celdas que sólo se tocan en una esquina.
+pub fn basin_polygons(r: &Raster, b: &Basins) -> Vec<Vec<Polygon>> {
+    let w = r.width as i64;
+    let h = r.height as i64;
+    // Ventana de cada cuenca, para no recorrer todo el terreno por cuenca.
+    let mut win = vec![[i64::MAX, i64::MAX, i64::MIN, i64::MIN]; b.basins.len()];
+    for (c, l) in b.label.iter().enumerate() {
+        if *l != NONE {
+            let (x, y) = (c as i64 % w, c as i64 / w);
+            let e = &mut win[*l as usize];
+            *e = [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)];
+        }
+    }
+    win.iter()
+        .enumerate()
+        .map(|(i, win)| {
+            let rings = cell_rings(*win, |x, y| {
+                x >= 0 && y >= 0 && x < w && y < h && b.label[(y * w + x) as usize] == i as u32
+            });
+            let (outer, holes): (Vec<_>, Vec<_>) = rings.into_iter().partition(|(a, _)| *a > 0);
+            let mut parts: Vec<Polygon> = outer
+                .iter()
+                .map(|(_, ring)| Polygon {
+                    exterior: to_crs(r, ring),
+                    holes: Vec::new(),
+                })
+                .collect();
+            for (_, hole) in &holes {
+                // El menor exterior que lo contiene (vienen de mayor a menor).
+                let p = cell_left_of(hole[0], hole[1]);
+                if let Some(k) = outer.iter().rposition(|(_, o)| contains(o, p)) {
+                    parts[k].holes.push(to_crs(r, hole));
+                }
+            }
+            parts
+        })
+        .collect()
+}
+
+/// Anillo en esquinas de celda (columna, fila).
+type CellRing = Vec<(i64, i64)>;
+
+/// Centro de la celda a la izquierda del comienzo de la arista `a → b`.
+fn cell_left_of(a: (i64, i64), b: (i64, i64)) -> (f64, f64) {
+    let (dx, dy) = ((b.0 - a.0).signum() as f64, (b.1 - a.1).signum() as f64);
+    (
+        a.0 as f64 + 0.5 * dx + 0.5 * dy,
+        a.1 as f64 + 0.5 * dy - 0.5 * dx,
+    )
+}
+
+fn contains(ring: &CellRing, p: (f64, f64)) -> bool {
+    // Sólo cruzan el rayo horizontal las aristas verticales.
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (a.1 as f64 > p.1) != (b.1 as f64 > p.1) && a.0 as f64 > p.0 {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn to_crs(r: &Raster, ring: &CellRing) -> Vec<[f64; 2]> {
+    ring.iter()
+        .map(|(x, y)| {
+            let (a, b) = r.geo.pixel_center(*x as f64 - 0.5, *y as f64 - 0.5);
+            [a, b]
+        })
+        .collect()
+}
+
+/// Anillos de las celdas de `win` (inclusive) que cumplen `inside`, con el
+/// doble de su área con signo: positiva los exteriores, negativa los huecos.
+/// De mayor a menor área absoluta.
+fn cell_rings(win: [i64; 4], inside: impl Fn(i64, i64) -> bool) -> Vec<(i64, CellRing)> {
     // Aristas dirigidas con el interior a la derecha (y hacia abajo).
     let mut next: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
     let mut starts = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            if !at(x, y) {
+    for y in win[1]..=win[3] {
+        for x in win[0]..=win[2] {
+            if !inside(x, y) {
                 continue;
             }
             for (open, a, b) in [
-                (!at(x, y - 1), (x, y), (x + 1, y)),
-                (!at(x + 1, y), (x + 1, y), (x + 1, y + 1)),
-                (!at(x, y + 1), (x + 1, y + 1), (x, y + 1)),
-                (!at(x - 1, y), (x, y + 1), (x, y)),
+                (!inside(x, y - 1), (x, y), (x + 1, y)),
+                (!inside(x + 1, y), (x + 1, y), (x + 1, y + 1)),
+                (!inside(x, y + 1), (x + 1, y + 1), (x, y + 1)),
+                (!inside(x - 1, y), (x, y + 1), (x, y)),
             ] {
                 if open {
                     next.entry(a).or_default().push(b);
@@ -359,7 +473,7 @@ pub fn outline(r: &Raster, inside: impl Fn(usize) -> bool) -> Vec<Vec<[f64; 2]>>
             }
         }
     }
-    let mut rings: Vec<(f64, Vec<(i64, i64)>)> = Vec::new();
+    let mut rings: Vec<(i64, CellRing)> = Vec::new();
     for s in starts {
         let Some(first) = next.get_mut(&s).and_then(Vec::pop) else {
             continue;
@@ -391,18 +505,8 @@ pub fn outline(r: &Raster, inside: impl Fn(usize) -> bool) -> Vec<Vec<[f64; 2]>>
                 p.0 * q.1 - q.0 * p.1
             })
             .sum();
-        rings.push((a.abs() as f64, ring));
+        rings.push((a, ring));
     }
-    rings.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rings.sort_by_key(|r| std::cmp::Reverse(r.0.abs()));
     rings
-        .into_iter()
-        .map(|(_, v)| {
-            v.into_iter()
-                .map(|(x, y)| {
-                    let (a, b) = r.geo.pixel_center(x as f64 - 0.5, y as f64 - 0.5);
-                    [a, b]
-                })
-                .collect()
-        })
-        .collect()
 }
