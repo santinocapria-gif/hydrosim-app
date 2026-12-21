@@ -12,7 +12,7 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - Cálculo y visualización desacoplados: `hs-render`/`hs-ui` nunca dependen de solvers, ni al revés.
 - No sacrificar conservación de masa por rendimiento. Todo volumen pasa por `hs_core::MassLedger`.
 - No presentar aproximaciones como resultados hidráulicos rigurosos; etiquetarlas en UI e informes.
-- No declarar un solver validado sin casos de referencia (`docs/TESTING.md`).
+- No declarar un solver validado sin casos de referencia (`TESTING.md`).
 - No dejar botones/funciones simuladas como si estuvieran terminadas: lo no implementado se muestra como tal, con su fase.
 - No copiar código GPL ni propietario. Algoritmos publicados: citar el artículo.
 - SWMM: una simulación por proceso (estado global). Usar `hydrosim-worker` para correr en paralelo.
@@ -31,5 +31,7 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-project` persistencia `.hsim` (SQLite, migraciones, backups, recuperación)
 - `crates/swmm-sys` FFI SWMM · `crates/hs-network` API segura
 - `crates/hs-gis` GDAL/PROJ · `crates/hs-terrain` DEM/TIN · `crates/hs-render` 3D wgpu
+- `crates/hs-terrain/src/hydro.rs` análisis topográfico (D8, depresiones, cuencas): no es hidráulica
+- `crates/hs-hydrology` tormentas, infiltración (= SWMM), lluvia neta sin tránsito
 - `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
 - `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

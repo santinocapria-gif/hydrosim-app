@@ -137,6 +137,8 @@ Un objeto de biblioteca/visual sin propiedades hidráulicas completas tiene `hyd
 ### 5.1 Etapa 1 — análisis estático del terreno (no hidrodinámico)
 Priority-flood (Barnes 2014) para depresiones, D8 y D∞, acumulación de flujo, volumen/cota de llenado de depresiones, trayectorias. Resultados etiquetados en UI y en informes como **"análisis topográfico, no hidráulico"**.
 
+Estado (Fase 3): implementado con D8; **D∞ pendiente**. El borde del DEM y las celdas junto a NoData son salidas; allí la pendiente se prolonga hacia afuera para no crear falsos colectores a lo largo del borde.
+
 ### 5.2 Solver principal — SWE 2D
 - Ecuaciones: aguas someras 2D en forma conservativa (h, hu, hv) con términos fuente de pendiente de fondo, fricción de Manning, lluvia neta e intercambio con red.
 - Discretización: volúmenes finitos tipo Godunov en malla cartesiana; flujo numérico **HLLC**; **reconstrucción hidrostática** (Audusse 2004) → well-balanced (lago en reposo exacto) y positividad de h.

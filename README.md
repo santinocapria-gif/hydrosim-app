@@ -2,12 +2,14 @@
 
 Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drenaje pluvial, escurrimiento superficial e inundaciones. Windows 10/11, ejecución 100 % local.
 
-> Estado: **Fase 1 — Fundación** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). Todavía no hay solver 2D ni terreno: no usar para ingeniería.
+> Estado: **Fase 3 — Hidrología** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). Todavía no hay solver 2D: no usar para ingeniería.
 
 ## Qué funciona hoy
 - Aplicación de escritorio con paneles acoplables (proyecto, capas, vistas, propiedades, simulación, registro).
 - Proyectos `.hsim`: crear, abrir, guardar, duplicar, backups rotativos, autoguardado y recuperación tras cierre inesperado, migraciones de esquema.
 - Motor de red EPA SWMM 5.2.4 integrado (dominio público), ejecutado en un proceso separado, con balance de continuidad.
+- Terreno (GeoTIFF, puntos→TIN), sistemas de coordenadas, DXF/DWG y edición de polígonos, en 2D y 3D.
+- Tormentas, materiales, infiltración, subcuencas, análisis topográfico y lluvia neta (sin tránsito).
 - CLI `hydrosim` para uso sin interfaz.
 
 ## Compilar (Windows)

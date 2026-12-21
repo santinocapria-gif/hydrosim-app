@@ -9,7 +9,7 @@ use hs_cad::{CadDrawing, ImportOptions};
 use hs_gis::Crs;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_vector::algo::{
-    closest_on_segment, dist, length, point_in_ring, signed_area, triangulate_ring,
+    closest_on_segment, dist, length, point_in_ring, polygon_area, signed_area, triangulate_ring,
 };
 use hs_vector::edit::History;
 use hs_vector::snap::{Snap, SnapExclude, SnapKind, edges, snap};
@@ -227,6 +227,43 @@ fn new_draw_layer(app: &mut AppState) -> Option<Uuid> {
     app.vector.active = Some(id);
     app.push_log(Level::Info, format!("Capa de dibujo creada en {def}"));
     Some(id)
+}
+
+/// Agrega una capa ya construida y la deja activa.
+pub(crate) fn add_layer(app: &mut AppState, layer: VectorLayer) {
+    let Some(o) = app.open.as_mut() else { return };
+    app.vector.active = Some(layer.id);
+    app.vector.selection.clear();
+    o.project.vectors.push(layer);
+    mark_changed(app);
+}
+
+/// Polígonos seleccionados de la capa activa.
+#[derive(Default)]
+pub(crate) struct SelectedPolygons {
+    pub(crate) layer: String,
+    pub(crate) crs_wkt: String,
+    /// Id del elemento y área neta en unidades² del CRS.
+    pub(crate) items: Vec<(u64, f64)>,
+}
+
+pub(crate) fn selected_polygons(app: &AppState) -> SelectedPolygons {
+    let Some(l) = layers(app).iter().find(|l| app.vector.active == Some(l.id)) else {
+        return SelectedPolygons::default();
+    };
+    SelectedPolygons {
+        layer: l.name.clone(),
+        crs_wkt: l.crs_wkt.clone(),
+        items: app
+            .vector
+            .selection
+            .iter()
+            .filter_map(|id| match &l.feature(*id)?.geometry {
+                Geometry::Polygon { exterior, holes } => Some((*id, polygon_area(exterior, holes))),
+                _ => None,
+            })
+            .collect(),
+    }
 }
 
 pub(crate) fn undo_redo(app: &mut AppState, undo: bool) {
@@ -555,8 +592,8 @@ pub(crate) fn properties(app: &mut AppState, ui: &mut egui::Ui) {
         let n = f.geometry.vertices().count();
         ui.label(format!("{} · {n} vértices", f.geometry.kind_label()));
         match &f.geometry {
-            Geometry::Polygon { exterior, .. } => {
-                ui.label(format!("Área {:.2} m²", signed_area(exterior).abs()));
+            Geometry::Polygon { exterior, holes } => {
+                ui.label(format!("Área {:.2} m²", polygon_area(exterior, holes)));
             }
             Geometry::LineString(v) => {
                 ui.label(format!("Longitud {:.2} m", length(v)));
@@ -570,7 +607,7 @@ pub(crate) fn properties(app: &mut AppState, ui: &mut egui::Ui) {
             ui.label("Z del origen conservada");
         }
         for i in validate(&f.geometry) {
-            ui.label(RichText::new(format!("⚠ {i}")).color(theme::WARN));
+            ui.label(RichText::new(format!("{i}")).color(theme::WARN));
         }
     }
     let ids: Vec<u64> = sel.iter().map(|f| f.id).collect();
@@ -1071,7 +1108,7 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
 }
 
 /// Agrega un segmento como cuadrilátero (sin uniones ni ingletes).
-fn push_segment(mesh: &mut egui::Mesh, a: egui::Pos2, b: egui::Pos2, stroke: Stroke) {
+pub(crate) fn push_segment(mesh: &mut egui::Mesh, a: egui::Pos2, b: egui::Pos2, stroke: Stroke) {
     let d = b - a;
     let len = d.length();
     if len < 1e-3 {

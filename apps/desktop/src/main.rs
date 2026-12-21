@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod hydro_ui;
 mod terrain_ui;
 mod theme;
 mod vector_ui;

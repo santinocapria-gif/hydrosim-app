@@ -658,7 +658,7 @@ pub(crate) fn properties(app: &mut AppState, ui: &mut egui::Ui) {
     }
 }
 
-fn active_raster(app: &AppState) -> Option<(Uuid, Arc<Raster>)> {
+pub(crate) fn active_raster(app: &AppState) -> Option<(Uuid, Arc<Raster>)> {
     let id = app.terrain.active?;
     Some((id, app.terrain.cache.get(&id)?.clone()))
 }
@@ -861,6 +861,7 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
         center: app.terrain.view2d.center,
         scale: app.terrain.view2d.scale,
     };
+    crate::hydro_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
     let consumed = crate::vector_ui::interact_and_paint(app, ui, &resp, &painter, &xf);
     let v = &mut app.terrain.view2d;
     let pan = resp.dragged_by(egui::PointerButton::Middle)
