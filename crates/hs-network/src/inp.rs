@@ -30,6 +30,19 @@ pub struct InpOptions {
     pub max_segment_m: Option<f64>,
 }
 
+impl InpOptions {
+    /// Para abrir la red sola en SWMM: sin intercambio con la superficie.
+    pub fn standalone(duration_s: f64) -> Self {
+        Self {
+            duration_s,
+            step_s: 1.0,
+            report_s: 60.0,
+            surcharge: HashSet::new(),
+            max_segment_m: None,
+        }
+    }
+}
+
 /// Área de los nodos intermedios de un conducto dividido (m²): chica frente al
 /// conducto y contada en el volumen de la red.
 const JOINT_AREA: f64 = 0.1;
@@ -551,6 +564,14 @@ impl Fields<'_> {
 
 fn unsupported<T>(m: String) -> HsResult<T> {
     Err(HsError::InvalidInput(m))
+}
+
+/// Texto de un `.inp`. SWMM no fija codificación: si no es UTF-8 se lee como
+/// Latin-1, lo habitual en archivos guardados con programas de Windows.
+pub fn read_text(path: &std::path::Path) -> HsResult<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()))
 }
 
 /// Lee la red de un `.inp` en unidades métricas. Lo que HYDROSIM no representa

@@ -1,7 +1,7 @@
 //! `hs-simulation`: lleva un modelo 2D del proyecto a una corrida.
 //!
 //! - [`prepare`] resuelve terreno, geometrías, materiales y bordes en una malla;
-//! - [`run`] integra con `hs-surface` y escribe los resultados;
+//! - [`run`] integra con `hs-surface` (o `hs-coupling` si hay red) y escribe los resultados;
 //! - [`protocol`] son los mensajes entre `hydrosim-worker` y la interfaz.
 //!
 //! Las corridas de la interfaz van siempre en el proceso worker; la interfaz
@@ -12,6 +12,6 @@ pub mod protocol;
 pub mod results;
 mod run;
 
-pub use prepare::{Job, Prepared, prepare};
-pub use results::{Field, Run, Summary, list_runs};
+pub use prepare::{Job, Prepared, PreparedNetwork, prepare};
+pub use results::{Field, NetworkSummary, Run, Summary, list_runs};
 pub use run::{Progress, run};

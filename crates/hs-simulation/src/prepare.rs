@@ -1,10 +1,12 @@
 //! Del modelo del proyecto a los datos del solver.
 
 use hs_core::{HsError, HsResult};
+use hs_coupling::Layout;
 use hs_gis::{Crs, Raster, crs::transform};
 use hs_mesh::{Grid, MeshInput, MeshReport};
 use hs_model::Project;
 use hs_model::hydrology::Hyetograph;
+use hs_model::network::Network;
 use hs_model::surface::{BoundaryCondition, FeatureRef, SurfaceModel};
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer, Vertex};
 use hs_surface::SurfaceMaterial;
@@ -56,6 +58,12 @@ impl Job {
             .filter(|s| Some(s.id) == m.storm)
             .cloned()
             .collect();
+        p.networks = project
+            .networks
+            .iter()
+            .filter(|n| Some(n.id) == m.network)
+            .cloned()
+            .collect();
         p.surface_models = vec![m.clone()];
         Ok(Self {
             root,
@@ -82,7 +90,17 @@ pub struct Prepared {
     pub boundary_names: Vec<String>,
     pub materials: Vec<SurfaceMaterial>,
     pub rain: Option<Hyetograph>,
+    pub network: Option<PreparedNetwork>,
     pub warnings: Vec<String>,
+}
+
+/// Red ubicada en la malla.
+pub struct PreparedNetwork {
+    /// En el CRS de la malla.
+    pub network: Network,
+    pub layout: Layout,
+    /// Paso de la red (s).
+    pub step_s: f64,
 }
 
 pub fn prepare(job: &Job) -> HsResult<Prepared> {
@@ -223,7 +241,24 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     {
         warnings.push("La simulación termina antes que la tormenta.".into());
     }
+    let network =
+        m.network
+            .map(|id| {
+                let n =
+                    p.networks.iter().find(|n| n.id == id).ok_or_else(|| {
+                        HsError::InvalidInput("la red del modelo no existe".into())
+                    })?;
+                network_on(n, m, &grid, crs, &mut warnings)
+            })
+            .transpose()?;
+    let network_has_water = network.as_ref().is_some_and(|n| {
+        n.network
+            .nodes
+            .iter()
+            .any(|k| k.inflow.is_some() || k.initial_depth > 0.0)
+    });
     if rain.is_none()
+        && !network_has_water
         && !m.boundaries.iter().any(|b| {
             matches!(
                 b.condition,
@@ -232,7 +267,8 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
         })
     {
         return Err(HsError::InvalidInput(
-            "el modelo no tiene agua: elegí una tormenta o un borde con caudal o nivel".into(),
+            "el modelo no tiene agua: elegí una tormenta, un borde con caudal o nivel, o una red con caudales externos"
+                .into(),
         ));
     }
     if m.boundaries.is_empty() && m.perimeter.is_none() {
@@ -263,7 +299,65 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
             })
             .collect(),
         rain,
+        network,
         warnings,
+    })
+}
+
+fn network_on(
+    n: &Network,
+    m: &SurfaceModel,
+    grid: &Grid,
+    crs: &Crs,
+    warnings: &mut Vec<String>,
+) -> HsResult<PreparedNetwork> {
+    let mut n = n.clone();
+    n.validate_to_run()
+        .map_err(|e| HsError::InvalidInput(format!("red '{}': {e}", n.name)))?;
+    let from = Crs::from_user_input(&n.crs_wkt)
+        .map_err(|e| HsError::InvalidInput(format!("red '{}': CRS ilegible ({e})", n.name)))?;
+    if !from.same_as(crs)? {
+        let points = |n: &mut Network, f: &mut dyn FnMut(&mut [f64; 2])| {
+            n.nodes.iter_mut().for_each(|k| f(&mut k.position));
+            n.inlets.iter_mut().for_each(|i| f(&mut i.position));
+        };
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        points(&mut n, &mut |p| {
+            xs.push(p[0]);
+            ys.push(p[1]);
+        });
+        transform(&from, crs, &mut xs, &mut ys)?;
+        let mut moved = xs.into_iter().zip(ys);
+        points(&mut n, &mut |p| {
+            let (x, y) = moved.next().expect("mismos puntos");
+            *p = [x, y];
+        });
+        warnings.push(format!(
+            "La red '{}' se transformó de {} a {}; las cotas no cambian.",
+            n.name,
+            from.label(),
+            crs.label()
+        ));
+    }
+    let layout = hs_coupling::layout(&n, grid)?;
+    warnings.extend(layout.warnings.iter().cloned());
+    if layout.connections.is_empty() && layout.outfalls.is_empty() {
+        warnings.push(format!(
+            "La red '{}' no tiene ninguna boca en el dominio: corre sin intercambiar agua con la superficie.",
+            n.name
+        ));
+    }
+    let stable = hs_coupling::stable_step(&n);
+    let step_s = m.network_step_s.unwrap_or(stable);
+    if step_s > 2.0 * stable {
+        warnings.push(format!(
+            "El paso de la red ({step_s} s) es mayor que el recomendado ({stable:.2} s): puede oscilar o perder volumen."
+        ));
+    }
+    Ok(PreparedNetwork {
+        network: n,
+        layout,
+        step_s,
     })
 }
 

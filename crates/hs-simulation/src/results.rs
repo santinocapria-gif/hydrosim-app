@@ -9,6 +9,12 @@ use std::path::{Path, PathBuf};
 pub const JOB_FILE: &str = "corrida.json";
 pub const SUMMARY_FILE: &str = "resumen.json";
 pub const SERIES_FILE: &str = "serie.csv";
+/// Nivel de agua por nodo de la red (cota, m).
+pub const LEVELS_FILE: &str = "red_niveles.csv";
+/// Caudal por enlace (m³/s), positivo en el sentido del enlace.
+pub const FLOWS_FILE: &str = "red_caudales.csv";
+/// Caudal por boca (m³/s), positivo hacia la red.
+pub const EXCHANGE_FILE: &str = "red_intercambio.csv";
 
 /// Mapa de una corrida. Los instantáneos llevan el índice del instante.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,17 +44,90 @@ impl Field {
     }
 }
 
-/// Volúmenes de la corrida (m³).
+/// Volúmenes de la superficie (m³).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Balance {
     pub rain: f64,
     pub inflow: f64,
     pub infiltration: f64,
     pub outflow: f64,
+    /// De la red a la superficie, por bocas y descargas.
+    #[serde(default)]
+    pub from_network: f64,
+    /// De la superficie a la red.
+    #[serde(default)]
+    pub to_network: f64,
     pub storage: f64,
     pub error: f64,
     /// Error sobre el volumen ingresado.
     pub relative_error: f64,
+}
+
+/// Volúmenes de superficie y red juntas (m³).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointBalance {
+    pub rain: f64,
+    pub surface_inflow: f64,
+    /// Caudales externos directos a la red.
+    pub network_inflow: f64,
+    pub infiltration: f64,
+    pub surface_outflow: f64,
+    /// Por las descargas que no vuelcan al terreno.
+    pub network_outflow: f64,
+    /// Desborde de nodos sin comunicación con la superficie.
+    pub flooded: f64,
+    pub surface_storage: f64,
+    pub network_storage: f64,
+    /// Entregada por un lado y todavía no recibida por el otro.
+    pub transit: f64,
+    /// Intercambio interno: captado, devuelto por bocas y por descargas.
+    pub captured: f64,
+    pub surcharged: f64,
+    pub discharged: f64,
+    pub error: f64,
+    /// Error sobre el volumen inicial más el ingresado.
+    pub relative_error: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeResult {
+    pub name: String,
+    pub invert: f64,
+    pub rim: f64,
+    /// Nivel máximo (cota, m).
+    pub max_level: f64,
+    /// Agua perdida por encima de la tapa, sin llegar a la superficie (m³).
+    pub flooded: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkResult {
+    pub name: String,
+    pub max_flow: f64,
+    /// Tirante máximo sobre altura útil; sólo conductos.
+    pub max_fill: Option<f64>,
+}
+
+/// Sumidero o tapa.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpeningResult {
+    pub name: String,
+    pub max_in: f64,
+    pub max_out: f64,
+    pub captured: f64,
+    pub returned: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetworkSummary {
+    pub name: String,
+    pub step_s: f64,
+    pub balance: JointBalance,
+    /// Error de continuidad que informa el propio SWMM (%).
+    pub swmm_continuity_pct: f64,
+    pub nodes: Vec<NodeResult>,
+    pub links: Vec<LinkResult>,
+    pub openings: Vec<OpeningResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,8 +149,13 @@ pub struct Summary {
     pub max_froude: f64,
     pub balance: Balance,
     pub boundaries: Vec<String>,
+    #[serde(default)]
+    pub network: Option<NetworkSummary>,
     pub warnings: Vec<String>,
 }
+
+/// Encabezados y columnas.
+pub type Table = (Vec<String>, Vec<Vec<f64>>);
 
 /// Corrida terminada en disco.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,8 +179,14 @@ impl Run {
     }
 
     /// Encabezados y columnas de la serie temporal.
-    pub fn series(&self) -> HsResult<(Vec<String>, Vec<Vec<f64>>)> {
-        let text = std::fs::read_to_string(self.dir.join(SERIES_FILE))?;
+    pub fn series(&self) -> HsResult<Table> {
+        self.table(SERIES_FILE)
+    }
+
+    /// Lee una de las tablas `.csv` de la corrida. La primera columna es el
+    /// tiempo (s).
+    pub fn table(&self, file: &str) -> HsResult<Table> {
+        let text = std::fs::read_to_string(self.dir.join(file))?;
         let mut lines = text.lines();
         let head: Vec<String> = lines
             .next()
@@ -108,7 +198,7 @@ impl Run {
         for l in lines {
             for (c, v) in cols.iter_mut().zip(l.split(';')) {
                 c.push(v.parse().map_err(|_| {
-                    HsError::CorruptProject(format!("{SERIES_FILE}: valor ilegible '{v}'"))
+                    HsError::CorruptProject(format!("{file}: valor ilegible '{v}'"))
                 })?);
             }
         }

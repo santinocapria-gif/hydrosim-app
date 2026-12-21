@@ -2,7 +2,7 @@
 
 use hs_model::network::*;
 use hs_model::surface::TimeSeries;
-use hs_network::inp::{HEADROOM, InpOptions, read, write};
+use hs_network::inp::{HEADROOM, InpOptions, read, read_text, write};
 use hs_network::{ObjectKind, SwmmEngine, SwmmMassBalance};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -520,4 +520,14 @@ fn imports_the_example() {
     let n = read(text, "Ejemplo", String::new(), String::new()).unwrap();
     assert_eq!((n.nodes.len(), n.links.len()), (4, 3));
     n.validate_to_run().unwrap();
+}
+
+#[test]
+fn reads_windows_encoded_text() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("a.inp");
+    std::fs::write(&f, b"[TITLE]\nDesag\xfce").unwrap();
+    assert_eq!(read_text(&f).unwrap(), "[TITLE]\nDesagüe");
+    std::fs::write(&f, "\u{feff}[TITLE]\nDesagüe").unwrap();
+    assert!(read_text(&f).unwrap().ends_with("Desagüe"));
 }
