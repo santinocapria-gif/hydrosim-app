@@ -175,3 +175,21 @@ fn stage_boundary_fills_to_level() {
     }
     assert!(s.ledger().relative_error(s.storage()).abs() < 1e-11);
 }
+
+/// Quitar no deja tirantes negativos, y todo lo movido queda en el libro.
+#[test]
+fn point_exchange_is_bounded_and_recorded() {
+    let g = Grid::rectangular(10, 10, 2.0, 0.03, |_, _| 1.0);
+    let mut s = Solver::new(&g, Params::default(), vec![], vec![impervious()], None).unwrap();
+    s.set_state(|_| [0.1, 0.0, 0.0]);
+    let start = s.storage();
+    assert!((s.exchange(5, -1.0) + 0.4).abs() < 1e-12);
+    assert_eq!(s.depth(5), 0.0);
+    assert!((s.exchange(50, 3.0) - 3.0).abs() < 1e-12);
+    assert!((s.storage() - start - 2.6).abs() < 1e-9);
+    s.run_until(30.0);
+    let l = s.ledger();
+    assert!((l.total(MassTerm::NetworkInflow) - 3.0).abs() < 1e-12);
+    assert!((l.total(MassTerm::NetworkOutflow) - 0.4).abs() < 1e-12);
+    assert!(l.relative_error(s.storage()).abs() < 1e-12);
+}

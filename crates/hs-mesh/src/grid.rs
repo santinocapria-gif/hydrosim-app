@@ -105,6 +105,33 @@ impl Grid {
         ]
     }
 
+    /// Celda activa que contiene el punto o, si no la hay, la más cercana a
+    /// menos de `reach` celdas (centro a punto).
+    pub fn cell_near(&self, p: [f64; 2], reach: f64) -> Option<usize> {
+        let x = (p[0] - self.origin[0]) / self.dx;
+        let y = (self.origin[1] - p[1]) / self.dx;
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let r = reach.ceil() as i64 + 1;
+        let (i, j) = (x.floor() as i64, y.floor() as i64);
+        let inside = |i: i64, j: i64| {
+            let ok = i >= 0 && j >= 0 && i < self.nx as i64 && j < self.ny as i64;
+            let c = (j.max(0) as usize) * self.nx + i.max(0) as usize;
+            (ok && self.active[c]).then_some(c)
+        };
+        inside(i, j).or_else(|| {
+            (j.saturating_sub(r)..=j.saturating_add(r))
+                .flat_map(|b| (i.saturating_sub(r)..=i.saturating_add(r)).map(move |a| (a, b)))
+                .filter_map(|(a, b)| {
+                    let d = (a as f64 + 0.5 - x).hypot(b as f64 + 0.5 - y);
+                    Some((d, inside(a, b)?)).filter(|q| q.0 <= reach)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|q| q.1)
+        })
+    }
+
     /// Celda vecina activa.
     pub fn neighbor(&self, c: usize, side: Side) -> Option<usize> {
         let (dx, dy) = side.offset();

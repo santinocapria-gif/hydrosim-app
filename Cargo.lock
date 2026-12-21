@@ -1327,6 +1327,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hs-coupling"
+version = "0.1.0"
+dependencies = [
+ "hs-core",
+ "hs-hydrology",
+ "hs-mesh",
+ "hs-model",
+ "hs-network",
+ "hs-surface",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hs-gis"
 version = "0.1.0"
 dependencies = [
@@ -1375,7 +1389,9 @@ dependencies = [
 name = "hs-network"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hs-core",
+ "hs-model",
  "swmm-sys",
  "tempfile",
  "tracing",

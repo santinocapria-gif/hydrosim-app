@@ -310,6 +310,43 @@ impl Solver {
         s.value() * self.g.cell_area()
     }
 
+    /// Tirante que puede moverse, sin la lámina retenida (m).
+    pub fn free_depth(&self, c: usize) -> f64 {
+        self.u[c].h
+    }
+
+    /// Cota del terreno en la celda (m).
+    pub fn bed(&self, c: usize) -> f64 {
+        self.datum + self.g.z[c]
+    }
+
+    /// Agrega (positivo) o quita (negativo) agua de una celda activa, m³.
+    /// No quita más que lo que puede moverse. Devuelve lo aplicado.
+    /// El agua que entra no trae cantidad de movimiento horizontal.
+    pub fn exchange(&mut self, c: usize, volume_m3: f64) -> f64 {
+        assert!(self.g.active[c] && volume_m3.is_finite());
+        let area = self.g.cell_area();
+        let u = &mut self.u[c];
+        let old = u.h;
+        u.h = (old + volume_m3 / area).max(0.0);
+        if u.h < self.p.h_dry {
+            u.qx = 0.0;
+            u.qy = 0.0;
+        } else if u.h < old {
+            let r = u.h / old;
+            u.qx *= r;
+            u.qy *= r;
+        }
+        let applied = (u.h - old) * area;
+        let term = if applied >= 0.0 {
+            MassTerm::NetworkInflow
+        } else {
+            MassTerm::NetworkOutflow
+        };
+        self.ledger.record(term, applied.abs());
+        applied
+    }
+
     fn uv(&self, c: usize) -> (f64, f64) {
         velocity(&self.u[c], self.p.h_dry)
     }
