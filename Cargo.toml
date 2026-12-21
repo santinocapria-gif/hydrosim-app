@@ -12,6 +12,8 @@ members = [
     "crates/hs-vector",
     "crates/hs-cad",
     "crates/hs-hydrology",
+    "crates/hs-mesh",
+    "crates/hs-surface",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -36,6 +38,8 @@ hs-render = { path = "crates/hs-render" }
 hs-vector = { path = "crates/hs-vector" }
 hs-cad = { path = "crates/hs-cad" }
 hs-hydrology = { path = "crates/hs-hydrology" }
+hs-mesh = { path = "crates/hs-mesh" }
+hs-surface = { path = "crates/hs-surface" }
 
 anyhow = "1"
 thiserror = "2"
@@ -62,3 +66,12 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 debug = "line-tables-only"
+
+# Los casos de validación integran millones de celdas-paso: sin optimizar
+# tardarían minutos. Se mantienen las comprobaciones de `dev`.
+[profile.dev.package.hs-surface]
+opt-level = 3
+[profile.dev.package.rayon]
+opt-level = 3
+[profile.dev.package.rayon-core]
+opt-level = 3

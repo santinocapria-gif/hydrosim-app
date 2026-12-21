@@ -1,0 +1,993 @@
+//! Integración en el tiempo, fuentes y balance.
+
+use crate::flux::{self, Flux, State};
+use hs_core::{HsError, HsResult, MassLedger, MassTerm, NeumaierSum};
+use hs_hydrology::infiltration::InfiltrationState;
+use hs_mesh::{Grid, Side};
+use hs_model::hydrology::{Hyetograph, InfiltrationModel};
+use hs_model::surface::TimeSeries;
+use rayon::prelude::*;
+
+/// Aceleración de la gravedad (m/s²).
+pub const G: f64 = 9.80665;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    First,
+    Second,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Params {
+    pub order: Order,
+    /// Número de Courant, hasta 0,5.
+    pub courant: f64,
+    /// Tirante bajo el cual el agua no se mueve (m). No se descarta.
+    pub h_dry: f64,
+    /// Paso máximo (s).
+    pub dt_max: f64,
+    /// Cada cuánto se aplican lluvia e infiltración (s).
+    pub source_dt: f64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            order: Order::Second,
+            courant: 0.45,
+            h_dry: 1e-5,
+            dt_max: 10.0,
+            source_dt: 1.0,
+        }
+    }
+}
+
+/// Condición de borde.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Boundary {
+    /// Descarga libre (régimen crítico en el borde).
+    FreeFall,
+    /// Salida con tirante normal para la pendiente dada.
+    NormalDepth { slope: f64 },
+    /// Caudal entrante total (m³/s).
+    Discharge(TimeSeries),
+    /// Nivel de agua impuesto (cota, m).
+    Stage(TimeSeries),
+}
+
+/// Lo que el solver necesita de un material (Manning va en la malla).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceMaterial {
+    pub infiltration: InfiltrationModel,
+    /// Lámina retenida que no escurre (m).
+    pub depression_m: f64,
+}
+
+/// Máximos por celda.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extremes {
+    pub depth: Vec<f64>,
+    pub speed: Vec<f64>,
+    /// Primer instante con agua en movimiento (s); NaN si nunca.
+    pub arrival: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Diagnostics {
+    pub steps: u64,
+    pub dt: f64,
+    pub dt_min: f64,
+    /// Celda que fijó el último paso.
+    pub limiting_cell: usize,
+    pub max_froude: f64,
+    /// Veces que el limitador de vaciado redujo la salida de una celda.
+    pub drained: u64,
+    /// Volumen agregado al llevar a cero tirantes negativos (m³): redondeo.
+    pub clipped_m3: f64,
+}
+
+/// Pendientes ya aplicadas: valores de la celda en sus dos caras de un eje.
+#[derive(Debug, Clone, Copy, Default)]
+struct Faces {
+    lo: State,
+    hi: State,
+}
+
+/// Variables conservadas; `qy` positivo hacia el sur (filas crecientes).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Cell {
+    h: f64,
+    qx: f64,
+    qy: f64,
+}
+
+struct EdgeFace {
+    cell: usize,
+    side: Side,
+}
+
+pub struct Solver {
+    g: Grid,
+    p: Params,
+    boundaries: Vec<Boundary>,
+    /// Caras de cada condición de borde.
+    edges: Vec<Vec<EdgeFace>>,
+    materials: Vec<SurfaceMaterial>,
+    rain: Option<Hyetograph>,
+    /// Cota de referencia: se resta para no perder dígitos.
+    datum: f64,
+    time: f64,
+    source_time: f64,
+    u: Vec<Cell>,
+    old: Vec<Cell>,
+    /// Lámina retenida en depresiones (m).
+    retained: Vec<f64>,
+    infiltration: Vec<InfiltrationState>,
+    rx: Vec<Faces>,
+    ry: Vec<Faces>,
+    fx: Vec<Flux>,
+    fy: Vec<Flux>,
+    /// Fracción de la salida que cada celda puede entregar.
+    supply: Vec<f64>,
+    ledger: MassLedger,
+    extremes: Extremes,
+    diag: Diagnostics,
+}
+
+fn bad<T>(m: impl Into<String>) -> HsResult<T> {
+    Err(HsError::InvalidInput(m.into()))
+}
+
+/// Filas mínimas por tarea: con menos celdas, repartir cuesta más que calcular.
+fn rows_per_task(nx: usize) -> usize {
+    (4096 / nx).max(1)
+}
+
+fn minmod(a: f64, b: f64) -> f64 {
+    if a * b <= 0.0 {
+        0.0
+    } else if a.abs() < b.abs() {
+        a
+    } else {
+        b
+    }
+}
+
+impl Solver {
+    pub fn new(
+        grid: &Grid,
+        params: Params,
+        boundaries: Vec<Boundary>,
+        materials: Vec<SurfaceMaterial>,
+        rain: Option<Hyetograph>,
+    ) -> HsResult<Self> {
+        grid.validate()?;
+        let p = params;
+        if !(p.courant > 0.0 && p.courant <= 0.5) {
+            return bad("el número de Courant debe estar entre 0 y 0,5");
+        }
+        if !(p.h_dry > 0.0 && p.h_dry <= 0.01) {
+            return bad("el umbral seco debe estar entre 0 y 1 cm");
+        }
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        if !positive(p.dt_max) || !positive(p.source_dt) {
+            return bad("los pasos de tiempo deben ser positivos");
+        }
+        for b in &boundaries {
+            match b {
+                Boundary::FreeFall => {}
+                Boundary::NormalDepth { slope } => {
+                    if !positive(*slope) {
+                        return bad("la pendiente de salida debe ser positiva");
+                    }
+                }
+                Boundary::Discharge(s) => {
+                    s.validate()?;
+                    if s.points.iter().any(|p| p.1 < 0.0) {
+                        return bad("el caudal de entrada no puede ser negativo");
+                    }
+                }
+                Boundary::Stage(s) => s.validate()?,
+            }
+        }
+        for m in &materials {
+            m.infiltration.validate()?;
+            if !(m.depression_m.is_finite() && m.depression_m >= 0.0) {
+                return bad("almacenamiento en depresiones inválido");
+            }
+        }
+        if let Some(h) = &rain {
+            h.validate()?;
+        }
+        let n = grid.len();
+        let mut edges: Vec<Vec<EdgeFace>> = boundaries.iter().map(|_| Vec::new()).collect();
+        for f in &grid.faces {
+            let Some(e) = edges.get_mut(f.boundary as usize) else {
+                return bad("una cara usa una condición de borde inexistente");
+            };
+            e.push(EdgeFace {
+                cell: f.cell as usize,
+                side: f.side,
+            });
+        }
+        let mut infiltration = Vec::with_capacity(n);
+        for c in 0..n {
+            let Some(m) = materials.get(grid.material[c] as usize) else {
+                return bad("una celda usa un material inexistente");
+            };
+            infiltration.push(InfiltrationState::new(&m.infiltration));
+        }
+        if boundaries.iter().zip(&edges).any(|(b, e)| {
+            matches!(b, Boundary::NormalDepth { .. })
+                && e.iter().any(|f| grid.manning[f.cell] <= 0.0)
+        }) {
+            return bad("la salida con tirante normal necesita Manning > 0");
+        }
+        let datum = (0..n)
+            .filter(|c| grid.active[*c])
+            .map(|c| grid.z[c])
+            .fold(f64::INFINITY, f64::min);
+        let mut g = grid.clone();
+        for (z, active) in g.z.iter_mut().zip(&g.active) {
+            *z = if *active { *z - datum } else { 0.0 };
+        }
+        Ok(Self {
+            fx: vec![Flux::default(); (g.nx + 1) * g.ny],
+            fy: vec![Flux::default(); g.nx * (g.ny + 1)],
+            rx: vec![Faces::default(); n],
+            ry: vec![Faces::default(); n],
+            u: vec![Cell::default(); n],
+            old: vec![Cell::default(); n],
+            retained: vec![0.0; n],
+            supply: vec![1.0; n],
+            extremes: Extremes {
+                depth: vec![0.0; n],
+                speed: vec![0.0; n],
+                arrival: vec![f64::NAN; n],
+            },
+            g,
+            p,
+            boundaries,
+            edges,
+            materials,
+            rain,
+            datum,
+            time: 0.0,
+            source_time: 0.0,
+            infiltration,
+            ledger: MassLedger::new(0.0),
+            diag: Diagnostics {
+                dt_min: f64::INFINITY,
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Estado inicial `[tirante, velocidad este, velocidad norte]` por celda.
+    /// Reinicia el balance.
+    pub fn set_state(&mut self, f: impl Fn(usize) -> [f64; 3]) {
+        for c in 0..self.g.len() {
+            if self.g.active[c] {
+                let [h, u, v] = f(c);
+                let h = h.max(0.0);
+                self.u[c] = Cell {
+                    h,
+                    qx: h * u,
+                    qy: -h * v,
+                };
+            }
+        }
+        self.ledger = MassLedger::new(self.storage());
+    }
+
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    pub fn grid(&self) -> &Grid {
+        &self.g
+    }
+
+    /// Tirante, incluida la lámina retenida en depresiones (m).
+    pub fn depth(&self, c: usize) -> f64 {
+        self.u[c].h + self.retained[c]
+    }
+
+    /// Velocidad `[este, norte]` (m/s).
+    pub fn velocity(&self, c: usize) -> [f64; 2] {
+        let (u, v) = self.uv(c);
+        [u, -v]
+    }
+
+    pub fn speed(&self, c: usize) -> f64 {
+        let (u, v) = self.uv(c);
+        u.hypot(v)
+    }
+
+    pub fn extremes(&self) -> &Extremes {
+        &self.extremes
+    }
+
+    pub fn diagnostics(&self) -> &Diagnostics {
+        &self.diag
+    }
+
+    pub fn ledger(&self) -> &MassLedger {
+        &self.ledger
+    }
+
+    /// Volumen de agua sobre el terreno (m³).
+    pub fn storage(&self) -> f64 {
+        let mut s = NeumaierSum::default();
+        for (u, r) in self.u.iter().zip(&self.retained) {
+            s.add(u.h);
+            s.add(*r);
+        }
+        s.value() * self.g.cell_area()
+    }
+
+    fn uv(&self, c: usize) -> (f64, f64) {
+        velocity(&self.u[c], self.p.h_dry)
+    }
+
+    /// Avanza hasta `t` exactamente.
+    pub fn run_until(&mut self, t: f64) {
+        while self.time < t {
+            self.step(t - self.time);
+        }
+        self.apply_sources();
+    }
+
+    /// Un paso de a lo sumo `limit` segundos. Devuelve el paso usado.
+    pub fn step(&mut self, limit: f64) -> f64 {
+        let mut dt = self.stable_dt();
+        // Sin dejar un resto ínfimo para el paso siguiente.
+        if dt >= limit {
+            dt = limit;
+        } else if dt > 0.5 * limit {
+            dt = 0.5 * limit;
+        }
+        self.advance(dt);
+        self.time = if dt == limit {
+            self.time + limit
+        } else {
+            self.time + dt
+        };
+        if self.time - self.source_time >= self.p.source_dt * (1.0 - 1e-9) {
+            self.apply_sources();
+        }
+        self.track(dt);
+        dt
+    }
+
+    fn stable_dt(&mut self) -> f64 {
+        let h_dry = self.p.h_dry;
+        let nx = self.g.nx;
+        let rows = rows_per_task(nx);
+        let (mut s, c, froude) = self
+            .u
+            .par_chunks(nx)
+            .enumerate()
+            .with_min_len(rows)
+            .map(|(j, row)| {
+                let mut best = (0.0f64, 0usize, 0.0f64);
+                for (i, u) in row.iter().enumerate() {
+                    if u.h < h_dry {
+                        continue;
+                    }
+                    let (a, b) = velocity(u, h_dry);
+                    let c = (G * u.h).sqrt();
+                    let s = a.abs().max(b.abs()) + c;
+                    if s > best.0 {
+                        best.0 = s;
+                        best.1 = j * nx + i;
+                    }
+                    best.2 = best.2.max(a.hypot(b) / c);
+                }
+                best
+            })
+            .reduce(
+                || (0.0, 0, 0.0),
+                |a, b| {
+                    let m = if b.0 > a.0 || (b.0 == a.0 && b.1 < a.1) {
+                        b
+                    } else {
+                        a
+                    };
+                    (m.0, m.1, a.2.max(b.2))
+                },
+            );
+        self.diag.limiting_cell = c;
+        self.diag.max_froude = self.diag.max_froude.max(froude);
+        // Lo que está por entrar por los bordes también limita el paso.
+        for (b, e) in self.boundaries.iter().zip(&self.edges) {
+            match b {
+                Boundary::Discharge(q) if !e.is_empty() => {
+                    let q = q.at(self.time).max(q.at(self.time + self.p.dt_max));
+                    let level = self.critical_level(e, q);
+                    for f in e {
+                        s = s.max(2.0 * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt());
+                    }
+                }
+                Boundary::Stage(h) => {
+                    let level = h.at(self.time) - self.datum;
+                    for f in e {
+                        s = s.max(2.0 * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if s > 0.0 {
+            (self.p.courant * self.g.dx / s).min(self.p.dt_max)
+        } else {
+            self.p.dt_max.min(self.p.source_dt)
+        }
+    }
+
+    /// Nivel con el que `q` entra en régimen crítico repartido por el borde:
+    /// las celdas más bajas reciben más y las que quedan por encima, nada.
+    fn critical_level(&self, e: &[EdgeFace], q: f64) -> f64 {
+        let lo = e
+            .iter()
+            .map(|f| self.g.z[f.cell])
+            .fold(f64::INFINITY, f64::min);
+        if q <= 0.0 {
+            return lo;
+        }
+        let (mut a, mut b) = (
+            lo,
+            lo + (q / self.g.dx).powi(2).cbrt() / G.cbrt() * 1.000001,
+        );
+        for _ in 0..60 {
+            let m = 0.5 * (a + b);
+            let t: f64 = e.iter().map(|f| critical_q(m - self.g.z[f.cell])).sum();
+            if t * self.g.dx < q { a = m } else { b = m }
+        }
+        b
+    }
+
+    fn advance(&mut self, dt: f64) {
+        let t = self.time + 0.5 * dt;
+        if self.p.order == Order::First {
+            self.stage(dt, t, 1.0);
+        } else {
+            // Heun: media entre el estado inicial y dos pasos de Euler.
+            self.old.copy_from_slice(&self.u);
+            self.stage(dt, t, 0.5);
+            self.stage(dt, t, 0.5);
+            let h_dry = self.p.h_dry;
+            self.u
+                .par_iter_mut()
+                .zip(&self.old)
+                .with_min_len(4096)
+                .for_each(|(u, o)| {
+                    u.h = 0.5 * (u.h + o.h);
+                    u.qx = 0.5 * (u.qx + o.qx);
+                    u.qy = 0.5 * (u.qy + o.qy);
+                    if u.h < h_dry {
+                        u.qx = 0.0;
+                        u.qy = 0.0;
+                    }
+                });
+        }
+        self.diag.steps += 1;
+        self.diag.dt = dt;
+        self.diag.dt_min = self.diag.dt_min.min(dt);
+    }
+
+    /// Etapa de Euler. `weight` es el peso de sus flujos en el balance.
+    fn stage(&mut self, dt: f64, t: f64, weight: f64) {
+        self.reconstruct();
+        self.fluxes();
+        self.edge_fluxes(t);
+        self.limit_outflow(dt);
+        self.record_edges(dt * weight);
+        self.update(dt, weight);
+    }
+
+    fn reconstruct(&mut self) {
+        let (g, u, p) = (&self.g, &self.u, &self.p);
+        let nx = g.nx;
+        let rows = rows_per_task(nx);
+        let second = p.order == Order::Second;
+        self.rx
+            .par_chunks_mut(nx)
+            .zip(self.ry.par_chunks_mut(nx))
+            .enumerate()
+            .with_min_len(rows)
+            .for_each(|(j, (rx, ry))| {
+                let state = |c: usize, x_axis: bool| {
+                    let (a, b) = velocity(&u[c], p.h_dry);
+                    State {
+                        h: u[c].h,
+                        z: g.z[c],
+                        u: if x_axis { a } else { b },
+                        v: if x_axis { b } else { a },
+                    }
+                };
+                for i in 0..nx {
+                    let c = j * nx + i;
+                    if !g.active[c] {
+                        continue;
+                    }
+                    for x_axis in [true, false] {
+                        let s = state(c, x_axis);
+                        let out = if x_axis { &mut rx[i] } else { &mut ry[i] };
+                        *out = Faces { lo: s, hi: s };
+                        if !second || s.h < p.h_dry {
+                            continue;
+                        }
+                        let (lo, hi) = if x_axis {
+                            (
+                                (i > 0 && g.active[c - 1]).then(|| c - 1),
+                                (i + 1 < nx && g.active[c + 1]).then(|| c + 1),
+                            )
+                        } else {
+                            (
+                                (j > 0 && g.active[c - nx]).then(|| c - nx),
+                                (j + 1 < g.ny && g.active[c + nx]).then(|| c + nx),
+                            )
+                        };
+                        *out = muscl(
+                            s,
+                            lo.map(|k| state(k, x_axis)),
+                            hi.map(|k| state(k, x_axis)),
+                            p.h_dry,
+                        );
+                    }
+                }
+            });
+    }
+
+    fn fluxes(&mut self) {
+        let (g, u) = (&self.g, &self.u);
+        let (nx, ny, h_dry) = (g.nx, g.ny, self.p.h_dry);
+        let rows = rows_per_task(nx);
+        let (rx, ry) = (&self.rx, &self.ry);
+        let face = |a: usize, b: usize, l: State, r: State| {
+            if u[a].h < h_dry && u[b].h < h_dry {
+                return Flux::default();
+            }
+            let mut f = flux::interior(l, r);
+            // El agua por debajo del umbral seco no se mueve.
+            if u[if f.mass > 0.0 { a } else { b }].h < h_dry {
+                f.mass = 0.0;
+                f.tangential = 0.0;
+            }
+            f
+        };
+        let wall_lo = |s: State| {
+            // Pared a la izquierda: `u` hacia afuera es negativa.
+            let (_, p, _) = flux::wall(State { u: -s.u, ..s });
+            p
+        };
+        self.fx
+            .par_chunks_mut(nx + 1)
+            .enumerate()
+            .with_min_len(rows)
+            .for_each(|(j, row)| {
+                for (i, f) in row.iter_mut().enumerate() {
+                    let l = (i > 0 && g.active[j * nx + i - 1]).then(|| j * nx + i - 1);
+                    let r = (i < nx && g.active[j * nx + i]).then(|| j * nx + i);
+                    *f = match (l, r) {
+                        (Some(a), Some(b)) => face(a, b, rx[a].hi, rx[b].lo),
+                        (Some(a), None) => Flux {
+                            normal_left: flux::wall(rx[a].hi).1,
+                            ..Default::default()
+                        },
+                        (None, Some(b)) => Flux {
+                            normal_right: wall_lo(rx[b].lo),
+                            ..Default::default()
+                        },
+                        (None, None) => Flux::default(),
+                    };
+                }
+            });
+        self.fy
+            .par_chunks_mut(nx)
+            .enumerate()
+            .with_min_len(rows)
+            .for_each(|(j, row)| {
+                for (i, f) in row.iter_mut().enumerate() {
+                    let l = (j > 0 && g.active[(j - 1) * nx + i]).then(|| (j - 1) * nx + i);
+                    let r = (j < ny && g.active[j * nx + i]).then(|| j * nx + i);
+                    *f = match (l, r) {
+                        (Some(a), Some(b)) => face(a, b, ry[a].hi, ry[b].lo),
+                        (Some(a), None) => Flux {
+                            normal_left: flux::wall(ry[a].hi).1,
+                            ..Default::default()
+                        },
+                        (None, Some(b)) => Flux {
+                            normal_right: wall_lo(ry[b].lo),
+                            ..Default::default()
+                        },
+                        (None, None) => Flux::default(),
+                    };
+                }
+            });
+    }
+
+    /// Índice de la cara en `fx` o `fy`, si es del eje x y signo de la normal
+    /// saliente respecto del eje.
+    fn locate(&self, f: &EdgeFace) -> (usize, bool, f64) {
+        let (nx, c) = (self.g.nx, f.cell);
+        let (i, j) = (c % nx, c / nx);
+        match f.side {
+            Side::West => (j * (nx + 1) + i, true, -1.0),
+            Side::East => (j * (nx + 1) + i + 1, true, 1.0),
+            Side::North => (c, false, -1.0),
+            Side::South => (c + nx, false, 1.0),
+        }
+    }
+
+    fn edge_fluxes(&mut self, t: f64) {
+        for (k, b) in self.boundaries.iter().enumerate() {
+            let e = &self.edges[k];
+            if e.is_empty() {
+                continue;
+            }
+            // Reparto del caudal según el lecho; la suma es exactamente Q.
+            let (level, share) = match b {
+                Boundary::Discharge(q) => {
+                    let q = q.at(t);
+                    let level = self.critical_level(e, q);
+                    let sum: f64 = e.iter().map(|f| critical_q(level - self.g.z[f.cell])).sum();
+                    (
+                        level,
+                        if sum > 0.0 {
+                            q / (sum * self.g.dx)
+                        } else {
+                            0.0
+                        },
+                    )
+                }
+                Boundary::Stage(h) => (h.at(t) - self.datum, 0.0),
+                _ => (0.0, 0.0),
+            };
+            for f in e {
+                let (at, x_axis, sign) = self.locate(f);
+                let r = if x_axis {
+                    &self.rx[f.cell]
+                } else {
+                    &self.ry[f.cell]
+                };
+                let mut s = if sign > 0.0 { r.hi } else { r.lo };
+                s.u *= sign;
+                let dry = self.u[f.cell].h < self.p.h_dry;
+                let (m, p, tan) = match b {
+                    Boundary::FreeFall if !dry => flux::free_fall(s),
+                    Boundary::NormalDepth { slope } if !dry => {
+                        flux::normal_depth(s, *slope, self.g.manning[f.cell])
+                    }
+                    Boundary::Discharge(_) => {
+                        flux::inflow(s, critical_q(level - self.g.z[f.cell]) * share)
+                    }
+                    Boundary::Stage(_) => {
+                        let (m, p, tan) = flux::stage(s, level);
+                        if dry && m > 0.0 {
+                            (0.0, p, 0.0)
+                        } else {
+                            (m, p, tan)
+                        }
+                    }
+                    _ => flux::wall(s),
+                };
+                let out = Flux {
+                    mass: sign * m,
+                    normal_left: p,
+                    normal_right: p,
+                    tangential: sign * tan,
+                };
+                if x_axis {
+                    self.fx[at] = out;
+                } else {
+                    self.fy[at] = out;
+                }
+            }
+        }
+    }
+
+    /// Reduce la salida de las celdas que entregarían más agua de la que
+    /// tienen. Conserva el volumen: cada cara se escala una sola vez.
+    fn limit_outflow(&mut self, dt: f64) {
+        let nx = self.g.nx;
+        let rows = rows_per_task(nx);
+        let k = dt / self.g.dx;
+        let (fx, fy, u) = (&self.fx, &self.fy, &self.u);
+        let drained: u64 = self
+            .supply
+            .par_chunks_mut(nx)
+            .enumerate()
+            .with_min_len(rows)
+            .map(|(j, row)| {
+                let mut n = 0;
+                for (i, s) in row.iter_mut().enumerate() {
+                    let c = j * nx + i;
+                    let x = j * (nx + 1) + i;
+                    let out = k
+                        * (fx[x + 1].mass.max(0.0) - fx[x].mass.min(0.0)
+                            + fy[c + nx].mass.max(0.0)
+                            - fy[c].mass.min(0.0));
+                    *s = if out > u[c].h {
+                        n += 1;
+                        u[c].h / out
+                    } else {
+                        1.0
+                    };
+                }
+                n
+            })
+            .sum();
+        if drained == 0 {
+            return;
+        }
+        self.diag.drained += drained;
+        let supply = &self.supply;
+        let scale = |f: &mut Flux, a: Option<usize>, b: Option<usize>| {
+            let donor = if f.mass > 0.0 { a } else { b };
+            // Sin donante es una entrada por el borde: no se limita.
+            let s = donor.map_or(1.0, |c| supply[c]);
+            f.mass *= s;
+            f.tangential *= s;
+        };
+        self.fx
+            .par_chunks_mut(nx + 1)
+            .enumerate()
+            .with_min_len(rows)
+            .for_each(|(j, row)| {
+                for (i, f) in row.iter_mut().enumerate() {
+                    scale(
+                        f,
+                        (i > 0).then(|| j * nx + i - 1),
+                        (i < nx).then(|| j * nx + i),
+                    );
+                }
+            });
+        let ny = self.g.ny;
+        self.fy
+            .par_chunks_mut(nx)
+            .enumerate()
+            .with_min_len(rows)
+            .for_each(|(j, row)| {
+                for (i, f) in row.iter_mut().enumerate() {
+                    scale(
+                        f,
+                        (j > 0).then(|| (j - 1) * nx + i),
+                        (j < ny).then(|| j * nx + i),
+                    );
+                }
+            });
+    }
+
+    fn record_edges(&mut self, dt: f64) {
+        let (mut inflow, mut outflow) = (NeumaierSum::default(), NeumaierSum::default());
+        for f in self.edges.iter().flatten() {
+            let (at, x_axis, sign) = self.locate(f);
+            let m = sign * if x_axis { self.fx[at] } else { self.fy[at] }.mass;
+            if m > 0.0 {
+                outflow.add(m);
+            } else {
+                inflow.add(-m);
+            }
+        }
+        let k = dt * self.g.dx;
+        self.ledger
+            .record(MassTerm::BoundaryInflow, inflow.value() * k);
+        self.ledger
+            .record(MassTerm::BoundaryOutflow, outflow.value() * k);
+    }
+
+    fn update(&mut self, dt: f64, weight: f64) {
+        let g = &self.g;
+        let nx = g.nx;
+        let rows = rows_per_task(nx);
+        let k = dt / g.dx;
+        let (fx, fy, rx, ry) = (&self.fx, &self.fy, &self.rx, &self.ry);
+        let h_dry = self.p.h_dry;
+        let clipped: Vec<f64> = self
+            .u
+            .par_chunks_mut(nx)
+            .enumerate()
+            .with_min_len(rows)
+            .map(|(j, row)| {
+                let mut clipped = 0.0;
+                for (i, u) in row.iter_mut().enumerate() {
+                    let c = j * nx + i;
+                    if !g.active[c] {
+                        continue;
+                    }
+                    let x = j * (nx + 1) + i;
+                    let (w, e, n, s) = (&fx[x], &fx[x + 1], &fy[c], &fy[c + nx]);
+                    let mut h = u.h - k * ((e.mass - w.mass) + (s.mass - n.mass));
+                    if h < 0.0 {
+                        clipped -= h;
+                        h = 0.0;
+                    }
+                    if h < h_dry {
+                        *u = Cell {
+                            h,
+                            qx: 0.0,
+                            qy: 0.0,
+                        };
+                        continue;
+                    }
+                    // Pendiente de fondo dentro de la celda.
+                    let (a, b) = (&rx[c], &ry[c]);
+                    let sx = 0.5 * G * (a.lo.h + a.hi.h) * (a.hi.z - a.lo.z);
+                    let sy = 0.5 * G * (b.lo.h + b.hi.h) * (b.hi.z - b.lo.z);
+                    let qx = u.qx
+                        - k * ((e.normal_left - w.normal_right + sx)
+                            + (s.tangential - n.tangential));
+                    let qy = u.qy
+                        - k * ((s.normal_left - n.normal_right + sy)
+                            + (e.tangential - w.tangential));
+                    let r = friction(h, qx.hypot(qy), g.manning[c], dt);
+                    *u = Cell {
+                        h,
+                        qx: qx * r,
+                        qy: qy * r,
+                    };
+                }
+                clipped
+            })
+            .collect();
+        self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.cell_area() * weight;
+    }
+
+    /// Lluvia e infiltración acumuladas desde la última aplicación.
+    fn apply_sources(&mut self) {
+        let dt = self.time - self.source_time;
+        if dt <= 0.0 {
+            return;
+        }
+        let rain = self
+            .rain
+            .as_ref()
+            .map_or(0.0, |h| h.depth_between(self.source_time, self.time));
+        self.source_time = self.time;
+        let active_loss = self
+            .materials
+            .iter()
+            .any(|m| m.infiltration != InfiltrationModel::Impervious || m.depression_m > 0.0);
+        if rain == 0.0 && !active_loss {
+            return;
+        }
+        let (g, materials) = (&self.g, &self.materials);
+        let nx = g.nx;
+        let rows = rows_per_task(nx);
+        let sums: Vec<(f64, f64)> = self
+            .u
+            .par_chunks_mut(nx)
+            .zip(self.retained.par_chunks_mut(nx))
+            .zip(self.infiltration.par_chunks_mut(nx))
+            .enumerate()
+            .with_min_len(rows)
+            .map(|(j, ((us, rs), states))| {
+                let (mut fell, mut lost) = (NeumaierSum::default(), NeumaierSum::default());
+                for (i, u) in us.iter_mut().enumerate() {
+                    let c = j * nx + i;
+                    if !g.active[c] {
+                        continue;
+                    }
+                    let m = &materials[g.material[c] as usize];
+                    let p = rain * g.rain_factor[c];
+                    fell.add(p);
+                    let before = u.h + rs[i];
+                    let inf =
+                        (states[i].step(&m.infiltration, dt, p / dt, before) * dt).min(before + p);
+                    lost.add(inf);
+                    // Primero se llena la depresión; el resto escurre.
+                    let total = (before + p - inf).max(0.0);
+                    let retained = total.min(m.depression_m);
+                    let h = total - retained;
+                    // El agua que se va se lleva su cantidad de movimiento.
+                    if h < u.h {
+                        let r = h / u.h;
+                        u.qx *= r;
+                        u.qy *= r;
+                    }
+                    u.h = h;
+                    rs[i] = retained;
+                }
+                (fell.value(), lost.value())
+            })
+            .collect();
+        let (mut fell, mut lost) = (NeumaierSum::default(), NeumaierSum::default());
+        for (a, b) in sums {
+            fell.add(a);
+            lost.add(b);
+        }
+        let area = g.cell_area();
+        self.ledger
+            .record(MassTerm::Precipitation, fell.value() * area);
+        self.ledger
+            .record(MassTerm::Infiltration, lost.value() * area);
+    }
+
+    fn track(&mut self, _dt: f64) {
+        let nx = self.g.nx;
+        let rows = rows_per_task(nx);
+        let (u, retained, h_dry, t) = (&self.u, &self.retained, self.p.h_dry, self.time);
+        let e = &mut self.extremes;
+        e.depth
+            .par_chunks_mut(nx)
+            .zip(e.speed.par_chunks_mut(nx))
+            .zip(e.arrival.par_chunks_mut(nx))
+            .enumerate()
+            .with_min_len(rows)
+            .for_each(|(j, ((d, s), a))| {
+                for i in 0..nx {
+                    let c = j * nx + i;
+                    let q = &u[c];
+                    d[i] = d[i].max(q.h + retained[c]);
+                    if q.h >= h_dry {
+                        let (x, y) = velocity(q, h_dry);
+                        s[i] = s[i].max(x.hypot(y));
+                        if a[i].is_nan() {
+                            a[i] = t;
+                        }
+                    }
+                }
+            });
+    }
+}
+
+fn velocity(u: &Cell, h_dry: f64) -> (f64, f64) {
+    if u.h < h_dry {
+        (0.0, 0.0)
+    } else {
+        (u.qx / u.h, u.qy / u.h)
+    }
+}
+
+fn critical_q(h: f64) -> f64 {
+    if h > 0.0 { h * (G * h).sqrt() } else { 0.0 }
+}
+
+/// Factor por el que la fricción reduce el caudal: Euler implícito exacto de
+/// `dq/dt = −g n² |q| q / h^(7/3)`.
+fn friction(h: f64, q: f64, manning: f64, dt: f64) -> f64 {
+    if manning <= 0.0 || q == 0.0 {
+        return 1.0;
+    }
+    let k = dt * G * manning * manning / (h * h * h.cbrt());
+    2.0 / (1.0 + (1.0 + 4.0 * k * q).sqrt())
+}
+
+/// Reconstrucción lineal limitada en un eje. En un borde se usa la única
+/// diferencia disponible: sin ella la primera celda de una entrada queda de
+/// primer orden y el error de tirante crece al refinar (MacDonald).
+fn muscl(s: State, lo: Option<State>, hi: Option<State>, h_dry: f64) -> Faces {
+    // Terreno seco que asoma por encima del agua: su cota no es una superficie
+    // libre y usarla movería un lago en reposo.
+    let above = |n: &State| n.h < h_dry && n.z + n.h > s.z + s.h;
+    let slope = |f: fn(&State) -> f64| match (&lo, &hi) {
+        (Some(a), Some(b)) => minmod(f(&s) - f(a), f(b) - f(&s)),
+        (Some(a), None) if !above(a) => f(&s) - f(a),
+        (None, Some(b)) if !above(b) => f(b) - f(&s),
+        _ => 0.0,
+    };
+    // El tirante en las caras no puede ser negativo.
+    let half_h = (0.5 * slope(|s| s.h)).clamp(-0.5 * s.h, 0.5 * s.h);
+    let half_w = 0.5 * slope(|s| s.z + s.h);
+    let (h_lo, h_hi) = (s.h - half_h, s.h + half_h);
+    let w = s.z + s.h;
+    let (du, dv) = (0.5 * slope(|s| s.u), 0.5 * slope(|s| s.v));
+    // Pesos que conservan la cantidad de movimiento media de la celda.
+    let (k_lo, k_hi) = (h_hi / s.h, h_lo / s.h);
+    Faces {
+        lo: State {
+            h: h_lo,
+            z: w - half_w - h_lo,
+            u: s.u - k_lo * du,
+            v: s.v - k_lo * dv,
+        },
+        hi: State {
+            h: h_hi,
+            z: w + half_w - h_hi,
+            u: s.u + k_hi * du,
+            v: s.v + k_hi * dv,
+        },
+    }
+}

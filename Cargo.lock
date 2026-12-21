@@ -1352,6 +1352,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hs-mesh"
+version = "0.1.0"
+dependencies = [
+ "hs-core",
+]
+
+[[package]]
 name = "hs-model"
 version = "0.1.0"
 dependencies = [
@@ -1397,6 +1404,17 @@ dependencies = [
  "pollster 0.4.0",
  "tracing",
  "wgpu",
+]
+
+[[package]]
+name = "hs-surface"
+version = "0.1.0"
+dependencies = [
+ "hs-core",
+ "hs-hydrology",
+ "hs-mesh",
+ "hs-model",
+ "rayon",
 ]
 
 [[package]]

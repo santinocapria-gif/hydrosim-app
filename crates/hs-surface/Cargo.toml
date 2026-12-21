@@ -1,0 +1,17 @@
+[package]
+name = "hs-surface"
+description = "Solver 2D de aguas someras (volúmenes finitos, HLLC, CPU f64)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-hydrology.workspace = true
+hs-mesh.workspace = true
+rayon = "1.12"
+
+[lints]
+workspace = true
