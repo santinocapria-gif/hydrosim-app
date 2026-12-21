@@ -28,7 +28,7 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 | `hs-vector` | área/orientación, *bulge* (semicírculo y 90°), flecha de arcos, autointersección, triangulación cóncava, snapping (vértice > arista, exclusión), deshacer/rehacer exacto, validación | Edición reversible y geometría válida |
 | `hs-cad` | DXF y DWG generados (bloques rotados/escalados, arco en polilínea, 3D, círculo, spline omitida), DXF escrito a mano con normal −Z (OCS), escala y exclusión de capas, copia de sólo lectura | Lo importado coincide con el dibujo |
 
-Pendiente: probar `hs-cad` con DWG reales de AutoCAD/BricsCAD (los de los tests los escribe acadrust).
+Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).
 
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.

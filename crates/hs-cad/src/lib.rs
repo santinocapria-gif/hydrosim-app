@@ -128,20 +128,44 @@ pub fn read_document(doc: &CadDocument, arc_tol: f64) -> CadDrawing {
     for e in doc.model_space_entities() {
         convert(doc, e, tol, 0, &mut d);
     }
-    let mut invalid = 0usize;
+    // Polilíneas "cerradas" sin área (p. ej. 2 vértices, o colineales) son
+    // trazos: se importan como líneas en vez de descartarse.
+    let mut demoted = 0usize;
+    for e in &mut d.entities {
+        if let Geometry::Polygon { exterior, holes } = &e.geometry
+            && holes.is_empty()
+            && exterior.len() >= 2
+            && is_degenerate(&e.geometry)
+        {
+            let mut v = exterior.clone();
+            if v.len() > 2 {
+                v.push(v[0]);
+            }
+            let line = Geometry::LineString(v);
+            if !is_degenerate(&line) {
+                e.geometry = line;
+                demoted += 1;
+            }
+        }
+    }
+    if demoted > 0 {
+        d.warnings.push(format!(
+            "{demoted} polilíneas cerradas sin área se importaron como líneas"
+        ));
+    }
+    let mut invalid: BTreeMap<&'static str, usize> = BTreeMap::new();
     d.entities.retain(|e| {
-        let bad = validate(&e.geometry).iter().any(|i| {
-            matches!(
-                i,
-                Issue::NonFinite | Issue::TooFewVertices { .. } | Issue::ZeroArea
-            )
-        });
-        invalid += bad as usize;
+        let bad = is_degenerate(&e.geometry);
+        if bad {
+            *invalid.entry(e.geometry.kind_label()).or_default() += 1;
+        }
         !bad
     });
-    if invalid > 0 {
+    if !invalid.is_empty() {
+        let s: Vec<String> = invalid.iter().map(|(k, n)| format!("{n} {k}")).collect();
         d.warnings.push(format!(
-            "{invalid} entidades degeneradas en planta (área o longitud nula, p. ej. dibujadas en un plano vertical) no se importaron"
+            "No se importaron entidades degeneradas en planta (longitud o área nula, p. ej. dibujadas en un plano vertical): {}",
+            s.join(", ")
         ));
     }
     for e in &d.entities {
@@ -159,6 +183,23 @@ pub fn read_document(doc: &CadDocument, arc_tol: f64) -> CadDrawing {
         ));
     }
     d
+}
+
+/// Geometría sin extensión en planta: línea de longitud nula, polígono de
+/// área nula o con menos de 3 vértices, coordenadas no finitas.
+fn is_degenerate(g: &Geometry) -> bool {
+    if let Geometry::LineString(v) = g
+        && v.len() >= 2
+        && v.iter().all(|p| p[0] == v[0][0] && p[1] == v[0][1])
+    {
+        return true;
+    }
+    validate(g).iter().any(|i| {
+        matches!(
+            i,
+            Issue::NonFinite | Issue::TooFewVertices { .. } | Issue::ZeroArea
+        )
+    })
 }
 
 const MAX_BLOCK_DEPTH: usize = 8;
@@ -369,6 +410,7 @@ fn entity_name(e: &EntityType) -> &'static str {
         EntityType::Leader(_) | EntityType::MultiLeader(_) => "Directriz",
         EntityType::Viewport(_) => "Ventana gráfica",
         EntityType::Ray(_) | EntityType::XLine(_) => "Línea infinita",
+        EntityType::MLine(_) => "MLINE",
         _ => "Otro",
     }
 }

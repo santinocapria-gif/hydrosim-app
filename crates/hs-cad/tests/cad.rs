@@ -281,3 +281,46 @@ fn source_copy_is_read_only() {
     assert!(meta.permissions().readonly());
     assert_eq!(meta.len(), std::fs::metadata(&src).unwrap().len());
 }
+
+/// Planos reales traen LWPOLYLINE "cerradas" de 2 vértices (trazos): deben
+/// importarse como líneas, no descartarse. Las de longitud nula sí se omiten.
+#[test]
+fn closed_polyline_without_area_becomes_line() {
+    let mut doc = CadDocument::new();
+    let mut seg = LwPolyline::from_points(vec![Vector2::new(0.0, 0.0), Vector2::new(0.0, 2.6)]);
+    seg.is_closed = true;
+    doc.add_entity(on("A", EntityType::LwPolyline(seg)))
+        .unwrap();
+    let mut collinear = LwPolyline::from_points(vec![
+        Vector2::new(0.0, 0.0),
+        Vector2::new(1.0, 0.0),
+        Vector2::new(2.0, 0.0),
+    ]);
+    collinear.is_closed = true;
+    doc.add_entity(on("A", EntityType::LwPolyline(collinear)))
+        .unwrap();
+    doc.add_entity(on(
+        "A",
+        EntityType::Line(Line::from_points(
+            Vector3::new(5.0, 5.0, 0.0),
+            Vector3::new(5.0, 5.0, 0.0),
+        )),
+    ))
+    .unwrap();
+    let d = read_document(&doc, 0.01);
+    assert_eq!(d.entities.len(), 2, "{:?}", d.entities);
+    assert!(
+        d.entities
+            .iter()
+            .all(|e| matches!(e.geometry, Geometry::LineString(_)))
+    );
+    match &d.entities[0].geometry {
+        Geometry::LineString(v) => assert!((length(v) - 2.6).abs() < 1e-12),
+        _ => unreachable!(),
+    }
+    assert!(
+        d.warnings.iter().any(|w| w.contains("1 Línea")),
+        "{:?}",
+        d.warnings
+    );
+}

@@ -997,6 +997,7 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
             }
             painter.add(egui::Shape::mesh(mesh));
         }
+        let mut lines = egui::Mesh::default();
         for f in &l.features {
             if f.geometry.bounds().is_some_and(|b| !visible(b)) {
                 continue;
@@ -1018,14 +1019,21 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
             };
             let mut k = 0usize;
             let mut ring = |pts: &[[f64; 3]], closed: bool| {
-                let s: Vec<egui::Pos2> = pts
-                    .iter()
-                    .map(|p| {
-                        let q = xf.to_screen(moved(k, p));
-                        k += 1;
-                        q
-                    })
-                    .collect();
+                // Se descartan puntos a menos de medio píxel del anterior.
+                let mut s: Vec<egui::Pos2> = Vec::with_capacity(pts.len());
+                for p in pts {
+                    let q = xf.to_screen(moved(k, p));
+                    k += 1;
+                    if s.last().is_none_or(|l: &egui::Pos2| l.distance(q) >= 0.5) {
+                        s.push(q);
+                    }
+                }
+                if s.len() < 2 {
+                    if let Some(q) = s.first() {
+                        painter.circle_filled(*q, 0.75, stroke.color);
+                    }
+                    return;
+                }
                 if selected {
                     for q in &s {
                         painter.rect_filled(
@@ -1035,10 +1043,14 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
                         );
                     }
                 }
-                if closed {
-                    painter.add(egui::Shape::closed_line(s, stroke));
-                } else {
-                    painter.add(egui::Shape::line(s, stroke));
+                // Segmentos sueltos, sin uniones: el teselado de trazos de
+                // egui genera ingletes enormes en giros de casi 180° (rayas
+                // que cruzaban toda la vista con planos reales).
+                for w in s.windows(2) {
+                    push_segment(&mut lines, w[0], w[1], stroke);
+                }
+                if closed && s.len() > 2 {
+                    push_segment(&mut lines, s[s.len() - 1], s[0], stroke);
                 }
             };
             match &f.geometry {
@@ -1054,5 +1066,22 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
                 }
             }
         }
+        painter.add(egui::Shape::mesh(lines));
     }
+}
+
+/// Agrega un segmento como cuadrilátero (sin uniones ni ingletes).
+fn push_segment(mesh: &mut egui::Mesh, a: egui::Pos2, b: egui::Pos2, stroke: Stroke) {
+    let d = b - a;
+    let len = d.length();
+    if len < 1e-3 {
+        return;
+    }
+    let n = Vec2::new(-d.y, d.x) / len * (stroke.width * 0.5);
+    let i = mesh.vertices.len() as u32;
+    for p in [a + n, a - n, b - n, b + n] {
+        mesh.colored_vertex(p, stroke.color);
+    }
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i, i + 2, i + 3);
 }

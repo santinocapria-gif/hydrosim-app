@@ -22,6 +22,8 @@
 
 ### Corregido
 - Códigos EPSG de POSGAR 94/98 invertidos en `TECHNICAL_RESEARCH.md`.
+- CAD real: 6407 polilíneas "cerradas" de 2 vértices se descartaban; ahora entran como líneas. El informe detalla lo degenerado por tipo y nombra MLINE.
+- Vista 2D: rayas que cruzaban toda la vista por ingletes del teselado de egui; los trazos se dibujan como segmentos sueltos.
 - Los metadatos de terreno no se guardaban en `project.sqlite` (test `terrain_metadata_roundtrip`).
 
 ### Cambiado
