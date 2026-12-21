@@ -103,6 +103,8 @@ fn project(root: &std::path::Path) -> (Project, Uuid) {
         storm: Some(p.storms[0].id),
         duration_s: 1500.0,
         output_every_s: 300.0,
+        network: None,
+        network_step_s: None,
     });
     p.terrains.push(terrain);
     p.vectors.push(v);

@@ -442,6 +442,8 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 storm: p.storms.first().map(|s| s.id),
                 duration_s: 3600.0,
                 output_every_s: 300.0,
+                network: None,
+                network_step_s: None,
             });
             *sel = n;
             changed = true;

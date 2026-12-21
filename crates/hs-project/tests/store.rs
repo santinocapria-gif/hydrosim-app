@@ -239,6 +239,7 @@ fn rejects_invalid_or_duplicate_hydrology_items() {
 }
 
 fn surface_project() -> Project {
+    use hs_model::network::*;
     use hs_model::surface::*;
     use hs_model::terrain::TerrainLayer;
     let mut p = hydrology_project();
@@ -288,8 +289,62 @@ fn surface_project() -> Project {
         storm: Some(p.storms[0].id),
         duration_s: 3600.0,
         output_every_s: 300.0,
+        network: None,
+        network_step_s: None,
     });
     p.terrains.push(terrain);
+    let mut n = Network::new("Pluvial", "EPSG:5347".into(), "wkt".into());
+    let (a, b, c, s) = (n.new_id(), n.new_id(), n.new_id(), n.new_id());
+    let node = |id, name: &str, invert, kind| Node {
+        id,
+        name: name.into(),
+        position: [0.1 + 0.2, 1.0 / 3.0],
+        invert,
+        initial_depth: 0.0,
+        inflow: Some(TimeSeries::constant(0.1)),
+        kind,
+    };
+    n.nodes = vec![
+        node(
+            a,
+            "C1",
+            9.0,
+            NodeKind::Chamber {
+                rim: 11.0,
+                area: 1.13,
+                cover: Cover::Lid { diameter: 0.6 },
+            },
+        ),
+        node(
+            b,
+            "D1",
+            8.0,
+            NodeKind::Outfall {
+                tailwater: Tailwater::Fixed(8.5),
+                flap: true,
+            },
+        ),
+    ];
+    n.links = vec![Link {
+        id: c,
+        name: "T1".into(),
+        from: a,
+        to: b,
+        kind: LinkKind::Conduit(Conduit::default()),
+    }];
+    n.inlets = vec![Inlet {
+        id: s,
+        name: "S1".into(),
+        position: [1.0, 2.0],
+        node: a,
+        kind: InletKind::Curb {
+            length: 1.0,
+            height: 0.15,
+        },
+        clogging: 0.5,
+    }];
+    p.surface_models[0].network = Some(n.id);
+    p.networks.push(n);
     p
 }
 
@@ -314,6 +369,9 @@ fn rejects_inconsistent_surface_models() {
     };
     assert!(error(&|p| p.terrains.clear()).contains("terreno"));
     assert!(error(&|p| p.storms.clear()).contains("tormenta"));
+    assert!(error(&|p| p.networks.clear()).contains("red"));
+    assert!(error(&|p| p.networks[0].links[0].to = 99).contains("T1"));
+    assert!(error(&|p| p.networks[0].nodes[1].name = "c1".into()).contains("repetido"));
     assert!(error(&|p| p.surface_models[0].cell_size = 0.0).contains("celda"));
     let negative = BoundaryCondition::Discharge(TimeSeries::constant(-1.0));
     assert!(
