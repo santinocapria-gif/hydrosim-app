@@ -20,7 +20,7 @@ hydrosim/
 │  └─ cli/              # ejecución headless, validación, benchmarks
 ├─ crates/
 │  ├─ hs-core/          # unidades (uom), IDs, errores, tiempo, tipos numéricos, MassLedger
-│  ├─ hs-geometry/      # primitivas 2D/3D, polígonos, snapping, operaciones booleanas
+│  ├─ hs-vector/        # (implementado como hs-geometry) polígonos, snapping, validación, deshacer/rehacer
 │  ├─ hs-gis/           # wrapper GDAL/PROJ: CRS, lectura/escritura raster/vector, reproyección
 │  ├─ hs-cad/           # DXF/DWG (acadrust) → geometría
 │  ├─ hs-terrain/       # DEM, TIN, interpolación, pendientes, D8/D∞, priority-flood, cuencas, historial de ediciones

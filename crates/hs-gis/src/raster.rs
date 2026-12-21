@@ -1,0 +1,359 @@
+//! Rasters de una banda (DEM) en memoria.
+//!
+//! Convención interna: los valores sin dato se representan como `NaN`.
+//! Al leer, el valor NoData del archivo se convierte a `NaN`; al escribir,
+//! `NaN` se escribe como [`NODATA_OUT`] y se declara como NoData.
+
+use crate::{Crs, CrsKind, gerr};
+use gdal::raster::Buffer;
+use gdal::{Dataset, DriverManager};
+use hs_core::{HsError, HsResult};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// Valor NoData usado al escribir GeoTIFF.
+pub const NODATA_OUT: f64 = -9999.0;
+
+/// Transformación afín píxel→mundo (convención GDAL).
+/// `x = x0 + col*dx + row*rx`, `y = y0 + col*ry + row*dy` (bordes de píxel).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GeoTransform {
+    pub x0: f64,
+    pub dx: f64,
+    pub rx: f64,
+    pub y0: f64,
+    pub ry: f64,
+    pub dy: f64,
+}
+
+impl GeoTransform {
+    pub fn north_up(x0: f64, y0: f64, cell: f64) -> Self {
+        Self {
+            x0,
+            dx: cell,
+            rx: 0.0,
+            y0,
+            ry: 0.0,
+            dy: -cell,
+        }
+    }
+
+    pub fn from_gdal(g: [f64; 6]) -> Self {
+        Self {
+            x0: g[0],
+            dx: g[1],
+            rx: g[2],
+            y0: g[3],
+            ry: g[4],
+            dy: g[5],
+        }
+    }
+
+    pub fn to_gdal(self) -> [f64; 6] {
+        [self.x0, self.dx, self.rx, self.y0, self.ry, self.dy]
+    }
+
+    pub fn is_rotated(&self) -> bool {
+        self.rx != 0.0 || self.ry != 0.0
+    }
+
+    /// Centro del píxel (col, row) en coordenadas de mundo.
+    pub fn pixel_center(&self, col: f64, row: f64) -> (f64, f64) {
+        let (c, r) = (col + 0.5, row + 0.5);
+        (
+            self.x0 + c * self.dx + r * self.rx,
+            self.y0 + c * self.ry + r * self.dy,
+        )
+    }
+
+    /// Coordenadas continuas de píxel (borde = entero) para un punto de mundo.
+    /// Sólo para transformaciones sin rotación.
+    pub fn world_to_pixel(&self, x: f64, y: f64) -> (f64, f64) {
+        debug_assert!(!self.is_rotated());
+        ((x - self.x0) / self.dx, (y - self.y0) / self.dy)
+    }
+}
+
+/// Advertencias de calidad de un raster de terreno. No bloquean la
+/// importación; se muestran al usuario y quedan en el registro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RasterWarning {
+    /// El archivo no declara CRS: el usuario debe elegirlo.
+    MissingCrs,
+    /// CRS geográfico (grados): no apto para cálculo hidráulico sin reproyectar.
+    GeographicCrs,
+    /// Unidades lineales distintas de metros.
+    NonMetricUnits { unit: String, meters_per_unit: f64 },
+    /// Transformación rotada/cizallada: no soportada para el cálculo.
+    RotatedGeoTransform,
+    /// Píxeles no cuadrados.
+    NonSquarePixels { dx: f64, dy: f64 },
+    /// El archivo no declara NoData (valores extremos podrían ser vacíos).
+    NoDataUndeclared,
+    /// Porcentaje alto de celdas sin dato.
+    ManyNoData { percent: f64 },
+    /// Cotas fuera de un rango plausible en la Tierra (posible error de unidades).
+    ImplausibleElevations { min: f64, max: f64 },
+}
+
+impl std::fmt::Display for RasterWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingCrs => write!(
+                f,
+                "El archivo no declara sistema de coordenadas; elegilo manualmente."
+            ),
+            Self::GeographicCrs => write!(
+                f,
+                "CRS geográfico (grados): reproyectá a un sistema proyectado en metros antes de calcular."
+            ),
+            Self::NonMetricUnits {
+                unit,
+                meters_per_unit,
+            } => write!(
+                f,
+                "Unidades lineales '{unit}' ({meters_per_unit} m/unidad), no metros."
+            ),
+            Self::RotatedGeoTransform => write!(
+                f,
+                "Raster rotado: no soportado para cálculo; reproyectá/remuestreá."
+            ),
+            Self::NonSquarePixels { dx, dy } => write!(f, "Píxeles no cuadrados ({dx} × {dy})."),
+            Self::NoDataUndeclared => write!(f, "El archivo no declara valor NoData."),
+            Self::ManyNoData { percent } => write!(f, "{percent:.1} % de celdas sin dato."),
+            Self::ImplausibleElevations { min, max } => write!(
+                f,
+                "Cotas fuera de rango plausible ({min:.2} a {max:.2}); ¿unidades o NoData incorrectos?"
+            ),
+        }
+    }
+}
+
+/// Raster de una banda en memoria, valores `f32`, NoData = `NaN`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Raster {
+    pub width: usize,
+    pub height: usize,
+    pub geo: GeoTransform,
+    pub crs: Option<Crs>,
+    /// Fila mayor (row-major), `width * height` valores.
+    pub data: Vec<f32>,
+}
+
+/// Estadísticas básicas de los valores válidos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RasterStats {
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    pub valid: usize,
+    pub nodata: usize,
+}
+
+impl Raster {
+    pub fn new(
+        width: usize,
+        height: usize,
+        geo: GeoTransform,
+        crs: Option<Crs>,
+        data: Vec<f32>,
+    ) -> HsResult<Self> {
+        if width == 0 || height == 0 || data.len() != width * height {
+            return Err(HsError::InvalidInput(format!(
+                "dimensiones inválidas: {width}×{height} con {} valores",
+                data.len()
+            )));
+        }
+        Ok(Self {
+            width,
+            height,
+            geo,
+            crs,
+            data,
+        })
+    }
+
+    #[inline]
+    pub fn get(&self, col: usize, row: usize) -> Option<f32> {
+        let v = *self.data.get(row * self.width + col)?;
+        (!v.is_nan()).then_some(v)
+    }
+
+    /// Tamaño de celda (sólo rasters sin rotación y de píxel cuadrado).
+    pub fn cell_size(&self) -> f64 {
+        self.geo.dx.abs()
+    }
+
+    /// (xmin, ymin, xmax, ymax) del raster (sin rotación).
+    pub fn bounds(&self) -> (f64, f64, f64, f64) {
+        let xa = self.geo.x0;
+        let xb = self.geo.x0 + self.width as f64 * self.geo.dx;
+        let ya = self.geo.y0;
+        let yb = self.geo.y0 + self.height as f64 * self.geo.dy;
+        (xa.min(xb), ya.min(yb), xa.max(xb), ya.max(yb))
+    }
+
+    pub fn stats(&self) -> RasterStats {
+        let (mut min, mut max, mut sum, mut n) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0usize);
+        for &v in &self.data {
+            if !v.is_nan() {
+                let v = v as f64;
+                min = min.min(v);
+                max = max.max(v);
+                sum += v;
+                n += 1;
+            }
+        }
+        RasterStats {
+            min,
+            max,
+            mean: if n > 0 { sum / n as f64 } else { f64::NAN },
+            valid: n,
+            nodata: self.data.len() - n,
+        }
+    }
+
+    /// Interpolación bilineal en coordenadas de mundo. `None` si el punto cae
+    /// fuera o si alguno de los 4 vecinos es NoData (no se inventan cotas).
+    pub fn sample_bilinear(&self, x: f64, y: f64) -> Option<f64> {
+        let (px, py) = self.geo.world_to_pixel(x, y);
+        // centros de píxel en (i+0.5)
+        let fx = px - 0.5;
+        let fy = py - 0.5;
+        if fx < -0.5 || fy < -0.5 || fx > self.width as f64 - 0.5 || fy > self.height as f64 - 0.5 {
+            return None;
+        }
+        let c0 = fx.floor().clamp(0.0, (self.width - 1) as f64) as usize;
+        let r0 = fy.floor().clamp(0.0, (self.height - 1) as f64) as usize;
+        let c1 = (c0 + 1).min(self.width - 1);
+        let r1 = (r0 + 1).min(self.height - 1);
+        let tx = (fx - c0 as f64).clamp(0.0, 1.0);
+        let ty = (fy - r0 as f64).clamp(0.0, 1.0);
+        let v00 = self.get(c0, r0)? as f64;
+        let v10 = self.get(c1, r0)? as f64;
+        let v01 = self.get(c0, r1)? as f64;
+        let v11 = self.get(c1, r1)? as f64;
+        Some(
+            v00 * (1.0 - tx) * (1.0 - ty)
+                + v10 * tx * (1.0 - ty)
+                + v01 * (1.0 - tx) * ty
+                + v11 * tx * ty,
+        )
+    }
+
+    /// Diagnóstico de calidad del raster como terreno.
+    pub fn diagnose(&self, nodata_declared: bool) -> Vec<RasterWarning> {
+        let mut w = Vec::new();
+        match &self.crs {
+            None => w.push(RasterWarning::MissingCrs),
+            Some(c) if c.kind == CrsKind::Geographic => w.push(RasterWarning::GeographicCrs),
+            Some(c) if c.kind == CrsKind::Projected && (c.meters_per_unit - 1.0).abs() > 1e-9 => w
+                .push(RasterWarning::NonMetricUnits {
+                    unit: c.unit_name.clone(),
+                    meters_per_unit: c.meters_per_unit,
+                }),
+            _ => {}
+        }
+        if self.geo.is_rotated() {
+            w.push(RasterWarning::RotatedGeoTransform);
+        }
+        if ((self.geo.dx.abs() - self.geo.dy.abs()) / self.geo.dx.abs()).abs() > 1e-6 {
+            w.push(RasterWarning::NonSquarePixels {
+                dx: self.geo.dx,
+                dy: self.geo.dy,
+            });
+        }
+        if !nodata_declared {
+            w.push(RasterWarning::NoDataUndeclared);
+        }
+        let s = self.stats();
+        let pct = 100.0 * s.nodata as f64 / self.data.len() as f64;
+        if pct > 20.0 {
+            w.push(RasterWarning::ManyNoData { percent: pct });
+        }
+        // Mar Muerto ≈ -430 m; Everest ≈ 8849 m.
+        if s.valid > 0 && (s.min < -450.0 || s.max > 9000.0) {
+            w.push(RasterWarning::ImplausibleElevations {
+                min: s.min,
+                max: s.max,
+            });
+        }
+        w
+    }
+}
+
+/// Lee la banda 1 de un raster (GeoTIFF, ASCII grid, XYZ regular, …).
+/// Devuelve el raster y si el archivo declaraba NoData.
+pub fn read_raster(path: &Path) -> HsResult<(Raster, bool)> {
+    crate::init();
+    let ds = Dataset::open(path).map_err(gerr)?;
+    let (w, h) = ds.raster_size();
+    if ds.raster_count() < 1 {
+        return Err(HsError::InvalidInput("el raster no tiene bandas".into()));
+    }
+    let geo = GeoTransform::from_gdal(ds.geo_transform().map_err(gerr)?);
+    let crs = match ds.spatial_ref() {
+        Ok(sr) => Some(Crs::from_spatial_ref(&sr)?),
+        Err(_) => None,
+    };
+    let band = ds.rasterband(1).map_err(gerr)?;
+    let nodata = band.no_data_value();
+    let buf: Buffer<f32> = band
+        .read_as::<f32>((0, 0), (w, h), (w, h), None)
+        .map_err(gerr)?;
+    let mut data = buf.into_shape_and_vec().1;
+    if let Some(nd) = nodata {
+        let nd32 = nd as f32;
+        for v in &mut data {
+            if *v == nd32 || (nd.is_nan() && v.is_nan()) {
+                *v = f32::NAN;
+            }
+        }
+    }
+    let r = Raster::new(w, h, geo, crs, data)?;
+    tracing::info!(path = %path.display(), w, h, "raster leído");
+    Ok((r, nodata.is_some()))
+}
+
+/// Escribe un GeoTIFF Float32 comprimido (DEFLATE, en mosaicos).
+pub fn write_geotiff(path: &Path, r: &Raster) -> HsResult<()> {
+    crate::init();
+    let driver = DriverManager::get_driver_by_name("GTiff").map_err(gerr)?;
+    let opts = gdal::raster::RasterCreationOptions::from_iter([
+        "COMPRESS=DEFLATE",
+        "TILED=YES",
+        "PREDICTOR=3",
+        "BIGTIFF=IF_SAFER",
+    ]);
+    let mut ds = driver
+        .create_with_band_type_with_options::<f32, _>(path, r.width, r.height, 1, &opts)
+        .map_err(gerr)?;
+    ds.set_geo_transform(&r.geo.to_gdal()).map_err(gerr)?;
+    if let Some(c) = &r.crs {
+        ds.set_spatial_ref(&c.spatial_ref()?).map_err(gerr)?;
+    }
+    let mut band = ds.rasterband(1).map_err(gerr)?;
+    band.set_no_data_value(Some(NODATA_OUT)).map_err(gerr)?;
+    let data: Vec<f32> = r
+        .data
+        .iter()
+        .map(|v| if v.is_nan() { NODATA_OUT as f32 } else { *v })
+        .collect();
+    let mut buf = Buffer::new((r.width, r.height), data);
+    band.write((0, 0), (r.width, r.height), &mut buf)
+        .map_err(gerr)?;
+    ds.flush_cache().map_err(gerr)?;
+    Ok(())
+}
+
+/// Lee sólo los metadatos de un raster (rápido): tamaño y CRS declarado.
+pub fn probe_raster(path: &Path) -> HsResult<(usize, usize, Option<Crs>)> {
+    crate::init();
+    let ds = Dataset::open(path).map_err(gerr)?;
+    let (w, h) = ds.raster_size();
+    let crs = match ds.spatial_ref() {
+        Ok(sr) => Some(Crs::from_spatial_ref(&sr)?),
+        Err(_) => None,
+    };
+    Ok((w, h, crs))
+}

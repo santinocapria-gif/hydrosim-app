@@ -15,6 +15,10 @@ jobs:
           toolchain: "1.97.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # PROJ (compilado desde fuente por proj-sys) necesita el binario sqlite3
+      # para generar proj.db. CMake ya está en windows-latest.
+      - name: sqlite3 CLI
+        run: choco install sqlite -y --no-progress
       - name: Formato
         run: cargo fmt --all --check
       - name: Clippy
@@ -25,6 +29,12 @@ jobs:
         run: cargo build --release --workspace
       - name: Smoke test CLI + SWMM
         run: .\target\release\hydrosim.exe swmm examples\swmm\red_simple.inp --out-dir salida
+      - name: Copiar datos de PROJ junto a los ejecutables
+        shell: pwsh
+        run: |
+          $db = Get-ChildItem target/release/build -Recurse -Filter proj.db | Where-Object { $_.FullName -like '*share*proj*' } | Select-Object -First 1
+          New-Item -ItemType Directory -Force target/release/proj | Out-Null
+          Copy-Item $db.FullName target/release/proj/
       - name: Artefacto
         uses: actions/upload-artifact@v4
         with:
@@ -33,3 +43,4 @@ jobs:
             target/release/hydrosim-desktop.exe
             target/release/hydrosim-worker.exe
             target/release/hydrosim.exe
+            target/release/proj/proj.db

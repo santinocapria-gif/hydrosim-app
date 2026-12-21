@@ -18,6 +18,18 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 | `swmm-sys` | enlace y versión 5.2.x | El motor compila y enlaza |
 | `hs-network` (integración) | ejemplo con continuidad < 1 %, aporte lateral por API, extracción limitada vs. ilimitada, instancia única | Base del acoplamiento 1D/2D |
 
+## Cobertura agregada en Fase 2
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-gis` | lista de CRS argentinos contra `proj.db`, metadatos, faja 5 → meridiano −60°, GeoTIFF ida y vuelta, diagnóstico, bilineal, reproyección | CRS y rasters correctos |
+| `hs-terrain` | importación con copia de sólo lectura y SHA-256, CRS obligatorio, puntos→TIN, arista máxima | El terreno original nunca se altera |
+| `hs-project` | migración v1→v3, terreno y capas vectoriales ida y vuelta | Se guarda todo lo importado |
+| `hs-render` | malla y selección por rayo, submuestreo, render fuera de pantalla | La vista 3D no inventa cotas |
+| `hs-vector` | área/orientación, *bulge* (semicírculo y 90°), flecha de arcos, autointersección, triangulación cóncava, snapping (vértice > arista, exclusión), deshacer/rehacer exacto, validación | Edición reversible y geometría válida |
+| `hs-cad` | DXF y DWG generados (bloques rotados/escalados, arco en polilínea, 3D, círculo, spline omitida), DXF escrito a mano con normal −Z (OCS), escala y exclusión de capas, copia de sólo lectura | Lo importado coincide con el dibujo |
+
+Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
 - Solvers: no se declaran validados sin los casos de referencia del roadmap (lago en reposo, Ritter/Stoker, Thacker, MacDonald, EA 2D benchmarks 1–8, 8A para 1D/2D).

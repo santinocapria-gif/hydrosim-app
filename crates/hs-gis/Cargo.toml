@@ -1,0 +1,24 @@
+[package]
+name = "hs-gis"
+description = "GIS: CRS, lectura/escritura raster, reproyección (GDAL 3.12 + PROJ 9.6 compilados desde fuente)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+tracing.workspace = true
+serde.workspace = true
+# GDAL y PROJ se compilan desde fuente y se enlazan estáticamente: no hay DLLs
+# que instalar en Windows. Sólo se activan los drivers que HYDROSIM usa.
+gdal = { version = "0.19", features = ["gdal-src"] }
+gdal-sys = { version = "0.12", features = ["bundled"] }
+gdal-src = { version = "0.3", features = ["driver_gtiff", "driver_gpkg", "driver_shape", "driver_dxf", "driver_xyz", "driver_aaigrid", "driver_vrt", "driver_mem", "driver_csv"] }
+proj-sys = { version = "0.27", features = ["bundled_proj"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

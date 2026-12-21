@@ -4,7 +4,7 @@ use hs_core::{HsError, HsResult};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Versión de esquema que escribe esta compilación.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Migraciones: índice i lleva de la versión i a la i+1.
 const MIGRATIONS: &[&str] = &[
@@ -35,6 +35,23 @@ const MIGRATIONS: &[&str] = &[
         time_utc  TEXT NOT NULL,
         operation TEXT NOT NULL,
         detail    TEXT NOT NULL
+    );
+    "#,
+    // 1 -> 2 (Fase 2): capas de terreno. Metadatos como JSON versionado por
+    // este mismo esquema; los rasters viven en `terrain/` dentro del paquete.
+    r#"
+    CREATE TABLE terrain (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    "#,
+    // 2 -> 3 (Fase 2): capas vectoriales (CAD importado y dibujo propio).
+    r#"
+    CREATE TABLE vector_layer (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
     );
     "#,
 ];
@@ -112,6 +129,26 @@ mod tests {
         assert_eq!(current_version(&c).unwrap(), SCHEMA_VERSION);
         migrate(&mut c).unwrap();
         assert_eq!(current_version(&c).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migrates_v1_database_to_current() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(MIGRATIONS[0]).unwrap();
+        c.execute(
+            "INSERT INTO meta(key,value) VALUES('schema_version','1')",
+            [],
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        assert_eq!(current_version(&c).unwrap(), SCHEMA_VERSION);
+        c.execute("INSERT INTO terrain(id,ord,json) VALUES('a',0,'{}')", [])
+            .unwrap();
+        c.execute(
+            "INSERT INTO vector_layer(id,ord,json) VALUES('a',0,'{}')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

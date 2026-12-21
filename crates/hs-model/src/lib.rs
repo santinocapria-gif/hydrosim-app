@@ -8,6 +8,9 @@ use hs_core::{HsError, HsResult};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod terrain;
+pub mod vector;
+
 /// Metadatos del proyecto.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectInfo {
@@ -60,6 +63,12 @@ impl Scenario {
 pub struct Project {
     pub info: ProjectInfo,
     pub scenarios: Vec<Scenario>,
+    /// Capas de terreno (Fase 2). Ver [`terrain`].
+    #[serde(default)]
+    pub terrains: Vec<terrain::TerrainLayer>,
+    /// Capas vectoriales (Fase 2). Ver [`vector`].
+    #[serde(default)]
+    pub vectors: Vec<vector::VectorLayer>,
 }
 
 impl Project {
@@ -68,6 +77,8 @@ impl Project {
         Self {
             info: ProjectInfo::new(name),
             scenarios: vec![Scenario::new("Base")],
+            terrains: Vec::new(),
+            vectors: Vec::new(),
         }
     }
 
@@ -93,6 +104,41 @@ impl Project {
                     "escenario duplicado: {}",
                     s.name
                 )));
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for t in &self.terrains {
+            if !ids.insert(t.id) {
+                return Err(HsError::InvalidInput(format!(
+                    "terreno duplicado: {}",
+                    t.id
+                )));
+            }
+            if let Some(parent) = t.derived_from
+                && !self.terrains.iter().any(|o| o.id == parent)
+            {
+                return Err(HsError::InvalidInput(format!(
+                    "el terreno {} deriva de uno inexistente",
+                    t.name
+                )));
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for v in &self.vectors {
+            if !ids.insert(v.id) {
+                return Err(HsError::InvalidInput(format!(
+                    "capa vectorial duplicada: {}",
+                    v.id
+                )));
+            }
+            let mut fids = std::collections::HashSet::new();
+            for f in &v.features {
+                if !fids.insert(f.id) || f.id >= v.next_feature_id {
+                    return Err(HsError::InvalidInput(format!(
+                        "id de elemento inválido {} en la capa {}",
+                        f.id, v.name
+                    )));
+                }
             }
         }
         Ok(())

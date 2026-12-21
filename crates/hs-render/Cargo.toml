@@ -1,0 +1,22 @@
+[package]
+name = "hs-render"
+description = "Renderer 3D de HYDROSIM sobre wgpu (terreno; agua en Fase 6). Sólo lee datos; nunca calcula hidráulica."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-gis.workspace = true
+# Misma versión mayor que usa eframe 0.38 (un solo wgpu en el binario).
+wgpu = "30"
+glam = "0.34"
+bytemuck = { version = "1", features = ["derive"] }
+tracing.workspace = true
+
+[dev-dependencies]
+pollster = "0.4"
+
+[lints]
+workspace = true

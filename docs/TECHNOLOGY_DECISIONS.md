@@ -42,7 +42,9 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 
 ## ADR-009 GIS: GDAL + PROJ
 - **Razones**: estándar de facto, MIT, soporta GeoTIFF/SHP/GPKG/DXF y todos los CRS argentinos.
-- **Riesgo**: distribución en Windows (DLLs, `proj.db`, `GDAL_DATA`) → spike en Fase 1.
+- **Resultado del spike (Fase 2)**: GDAL 3.12.1 y PROJ 9.6.2 se compilan **desde fuente y se enlazan estáticamente** con `gdal-src`/`proj-sys` (sin DLLs ni vcpkg). Requisitos de build: CMake y el binario `sqlite3` (para generar `proj.db`). En ejecución sólo hace falta `proj/proj.db` junto al ejecutable (`hs_gis::init`).
+- **Consecuencia**: `rusqlite` fijado en 0.37 para compartir `libsqlite3-sys` (<0.36) con `gdal-src`; una sola SQLite enlazada.
+- **Hallazgo**: los códigos EPSG de POSGAR 94 (22181–22187) y POSGAR 98 (22171–22177) estaban invertidos en la investigación inicial; ahora los verifica un test contra `proj.db`.
 
 ## ADR-010 CAD: acadrust (MPL-2.0) con ODA File Converter como plan B
 - **Pendiente [I]**: probar con DWG reales del usuario en Fase 2.

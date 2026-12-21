@@ -30,4 +30,6 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-model` modelo de dominio (datos puros)
 - `crates/hs-project` persistencia `.hsim` (SQLite, migraciones, backups, recuperación)
 - `crates/swmm-sys` FFI SWMM · `crates/hs-network` API segura
+- `crates/hs-gis` GDAL/PROJ · `crates/hs-terrain` DEM/TIN · `crates/hs-render` 3D wgpu
+- `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
 - `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

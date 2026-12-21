@@ -8,7 +8,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod terrain_ui;
 mod theme;
+mod vector_ui;
 mod worker;
 
 fn main() -> eframe::Result<()> {
@@ -19,7 +21,11 @@ fn main() -> eframe::Result<()> {
         .join("logs");
     let _guard = hs_core::logging::init(&log_dir, "hydrosim-desktop.log").ok();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "HYDROSIM iniciado");
+    hs_gis::init();
+    tracing::info!("{}", hs_gis::versions());
 
+    // Argumento opcional: carpeta .hsim a abrir al iniciar.
+    let open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("HYDROSIM")
@@ -32,7 +38,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::HydrosimApp::new(cc)))
+            Ok(Box::new(app::HydrosimApp::new(cc, open)))
         }),
     )
 }

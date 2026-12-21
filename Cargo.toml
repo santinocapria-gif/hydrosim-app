@@ -6,6 +6,11 @@ members = [
     "crates/hs-project",
     "crates/swmm-sys",
     "crates/hs-network",
+    "crates/hs-gis",
+    "crates/hs-terrain",
+    "crates/hs-render",
+    "crates/hs-vector",
+    "crates/hs-cad",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -24,6 +29,11 @@ hs-model = { path = "crates/hs-model" }
 hs-project = { path = "crates/hs-project" }
 swmm-sys = { path = "crates/swmm-sys" }
 hs-network = { path = "crates/hs-network" }
+hs-gis = { path = "crates/hs-gis" }
+hs-terrain = { path = "crates/hs-terrain" }
+hs-render = { path = "crates/hs-render" }
+hs-vector = { path = "crates/hs-vector" }
+hs-cad = { path = "crates/hs-cad" }
 
 anyhow = "1"
 thiserror = "2"
@@ -34,7 +44,7 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }

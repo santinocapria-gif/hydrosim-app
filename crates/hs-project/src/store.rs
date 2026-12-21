@@ -14,6 +14,8 @@ const RECOVERY_DIR: &str = "recovery";
 const AUTOSAVE_FILE: &str = "autosave.sqlite";
 const BACKUP_DIR: &str = "backups";
 const LOG_DIR: &str = "logs";
+/// Carpeta de rasters de terreno dentro del paquete.
+pub const TERRAIN_DIR: &str = "terrain";
 /// Cantidad de backups rotativos que se conservan.
 pub const MAX_BACKUPS: usize = 10;
 
@@ -44,7 +46,7 @@ impl ProjectStore {
             )));
         }
         std::fs::create_dir_all(root)?;
-        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR] {
+        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let mut conn = open_conn(&root.join(DB_FILE), true)?;
@@ -92,7 +94,7 @@ impl ProjectStore {
         if unclean_shutdown {
             tracing::warn!(path = %root.display(), "la sesión anterior no se cerró correctamente");
         }
-        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR] {
+        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let store = Self {
@@ -110,6 +112,10 @@ impl ProjectStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn terrain_dir(&self) -> PathBuf {
+        self.root.join(TERRAIN_DIR)
     }
 
     pub fn log_dir(&self) -> PathBuf {
@@ -289,12 +295,35 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
         )
         .map_err(db)?;
     }
+    tx.execute("DELETE FROM terrain", []).map_err(db)?;
+    for (ord, t) in p.terrains.iter().enumerate() {
+        let json = serde_json::to_string(t).map_err(|e| HsError::InvalidInput(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO terrain(id,ord,json) VALUES(?1,?2,?3)",
+            params![t.id.to_string(), ord as i64, json],
+        )
+        .map_err(db)?;
+    }
+    tx.execute("DELETE FROM vector_layer", []).map_err(db)?;
+    for (ord, v) in p.vectors.iter().enumerate() {
+        let json = serde_json::to_string(v).map_err(|e| HsError::InvalidInput(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO vector_layer(id,ord,json) VALUES(?1,?2,?3)",
+            params![v.id.to_string(), ord as i64, json],
+        )
+        .map_err(db)?;
+    }
     tx.execute(
         "INSERT INTO operation_log(time_utc,operation,detail) VALUES(?1,?2,?3)",
         params![
             Utc::now().to_rfc3339(),
             op,
-            format!("{} escenarios", p.scenarios.len())
+            format!(
+                "{} escenarios, {} terrenos, {} capas vectoriales",
+                p.scenarios.len(),
+                p.terrains.len(),
+                p.vectors.len()
+            )
         ],
     )
     .map_err(db)?;
@@ -349,7 +378,36 @@ fn read_project(conn: &Connection) -> HsResult<Project> {
             description,
         });
     }
-    Ok(Project { info, scenarios })
+    let mut st = conn
+        .prepare("SELECT json FROM terrain ORDER BY ord")
+        .map_err(db)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut terrains = Vec::new();
+    for row in rows {
+        let json = row.map_err(db)?;
+        terrains.push(
+            serde_json::from_str(&json)
+                .map_err(|e| HsError::CorruptProject(format!("terreno ilegible: {e}")))?,
+        );
+    }
+    let mut st = conn
+        .prepare("SELECT json FROM vector_layer ORDER BY ord")
+        .map_err(db)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut vectors = Vec::new();
+    for row in rows {
+        let json = row.map_err(db)?;
+        vectors.push(
+            serde_json::from_str(&json)
+                .map_err(|e| HsError::CorruptProject(format!("capa vectorial ilegible: {e}")))?,
+        );
+    }
+    Ok(Project {
+        info,
+        scenarios,
+        terrains,
+        vectors,
+    })
 }
 
 fn parse_uuid(s: &str) -> HsResult<Uuid> {

@@ -27,6 +27,25 @@ enum Cmd {
     },
     /// Muestra información de un proyecto.
     Info { path: PathBuf },
+    /// Importa un DEM al proyecto (copia inmutable + capa de trabajo).
+    TerrainImport {
+        project: PathBuf,
+        file: PathBuf,
+        /// CRS a asignar si el archivo no lo declara (p. ej. EPSG:5347).
+        #[arg(long)]
+        crs: Option<String>,
+    },
+    /// Importa un plano DXF/DWG como capa vectorial. Clases sugeridas por
+    /// nombre de capa; CRS = el del proyecto salvo `--crs`.
+    CadImport {
+        project: PathBuf,
+        file: PathBuf,
+        /// Factor a metros (por defecto, según INSUNITS; 1 si no declara).
+        #[arg(long)]
+        scale: Option<f64>,
+        #[arg(long)]
+        crs: Option<String>,
+    },
     /// Corre una red SWMM (.inp en CMS) e informa el balance de continuidad.
     Swmm {
         inp: PathBuf,
@@ -60,6 +79,25 @@ fn main() -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            for t in &p.terrains {
+                println!(
+                    "Terreno:     {} — {}×{} celdas de {:.3}, {}{}",
+                    t.name,
+                    t.width,
+                    t.height,
+                    t.cell_size(),
+                    t.crs_label,
+                    if t.is_original() { "" } else { " (derivado)" }
+                );
+            }
+            for v in &p.vectors {
+                println!(
+                    "Geometría:   {} — {} elementos, {}",
+                    v.name,
+                    v.features.len(),
+                    v.crs_label
+                );
+            }
             if o.unclean_shutdown {
                 println!("ADVERTENCIA: la última sesión no se cerró correctamente.");
             }
@@ -70,6 +108,85 @@ fn main() -> Result<()> {
             if !o.unclean_shutdown {
                 o.store.close()?;
             }
+        }
+        Cmd::TerrainImport { project, file, crs } => {
+            let mut o = ProjectStore::open(&project)?;
+            let crs = crs.map(|c| hs_gis::Crs::from_user_input(&c)).transpose()?;
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or("Terreno".into());
+            let (layer, _) = hs_terrain::import_raster(o.store.root(), &file, &name, crs)?;
+            println!(
+                "Importado: {} ({}×{}, {})",
+                layer.name, layer.width, layer.height, layer.crs_label
+            );
+            for w in &layer.warnings {
+                println!("  ADVERTENCIA: {w}");
+            }
+            if o.project.info.crs.is_none() {
+                o.project.info.crs = layer.crs_wkt.as_ref().and(Some(
+                    layer
+                        .crs_label
+                        .split(" — ")
+                        .next()
+                        .unwrap_or("")
+                        .to_string(),
+                ));
+            }
+            o.project.terrains.push(layer);
+            o.store.save(&o.project)?;
+            o.store.close()?;
+        }
+        Cmd::CadImport {
+            project,
+            file,
+            scale,
+            crs,
+        } => {
+            hs_gis::init();
+            let mut o = ProjectStore::open(&project)?;
+            let def = crs
+                .or(o.project.info.crs.clone())
+                .ok_or_else(|| anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx"))?;
+            let crs = hs_gis::Crs::from_user_input(&def)?;
+            let probe = hs_cad::read_cad(&file, 0.02)?;
+            let unit = hs_cad::insunits_to_meters(probe.insunits).map(|u| u.1);
+            let scale = scale.or(unit).unwrap_or(1.0);
+            let d = hs_cad::read_cad(&file, 0.02 / scale)?;
+            let opts = hs_cad::ImportOptions {
+                scale,
+                layer_classes: d
+                    .layers
+                    .keys()
+                    .map(|k| (k.clone(), Some(hs_cad::guess_class(k))))
+                    .collect(),
+            };
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or("CAD".into());
+            let mut layer = hs_cad::to_vector_layer(&d, &name, crs.label(), crs.wkt.clone(), &opts);
+            layer.source_path = Some(file.display().to_string());
+            layer.source_copy = Some(hs_cad::store_source(
+                o.store.root(),
+                &layer.id.to_string(),
+                &file,
+            )?);
+            for r in &layer.import_report {
+                println!("  {r}");
+            }
+            for (k, c) in &opts.layer_classes {
+                if let Some(c) = c {
+                    println!("  capa {k} → {}", c.label());
+                }
+            }
+            if o.project.info.crs.is_none() {
+                o.project.info.crs = Some(def);
+            }
+            o.project.vectors.push(layer);
+            o.store.save(&o.project)?;
+            o.store.close()?;
         }
         Cmd::Swmm { inp, out_dir } => {
             std::fs::create_dir_all(&out_dir)?;
