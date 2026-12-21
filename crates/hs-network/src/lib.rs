@@ -5,7 +5,11 @@
 //! y falla si ya hay otra abierta. Para escenarios en paralelo, usar procesos
 //! worker separados (ver ARCHITECTURE §1).
 //!
+//! [`inp`] traduce la red del proyecto al `.inp` del motor y viceversa.
+//!
 //! Unidades: este wrapper exige `FLOW_UNITS CMS` (m³/s, m) en el `.inp`.
+
+pub mod inp;
 
 use hs_core::{HsError, HsResult};
 use std::ffi::{CStr, CString};
@@ -101,6 +105,7 @@ impl SwmmEngine {
                 return Err(e);
             }
         };
+        sys::use_utf8_paths();
         // SAFETY: cadenas C válidas durante la llamada; acceso exclusivo garantizado por ENGINE_OPEN.
         let code = unsafe { sys::swmm_open(i.as_ptr(), r.as_ptr(), o.as_ptr()) };
         if code != 0 {
@@ -215,6 +220,49 @@ impl SwmmEngine {
     /// Caudal en el enlace [m³/s].
     pub fn link_flow(&self, i: usize) -> f64 {
         self.get(sys::SWMM_LINK_FLOW, i)
+    }
+
+    /// Caudal lateral aplicado en el último paso: externo más el impuesto [m³/s].
+    pub fn node_lateral_inflow(&self, i: usize) -> f64 {
+        self.get(sys::SWMM_NODE_LATFLOW, i)
+    }
+    /// Tirante en el enlace [m].
+    pub fn link_depth(&self, i: usize) -> f64 {
+        self.get(sys::SWMM_LINK_DEPTH, i)
+    }
+    pub fn link_velocity(&self, i: usize) -> f64 {
+        self.get(sys::SWMM_LINK_VELOCITY, i)
+    }
+
+    /// Agua dentro de la red, en nodos y enlaces [m³].
+    pub fn storage(&self) -> f64 {
+        if self.state != State::Running {
+            return 0.0;
+        }
+        // SAFETY: simulación en curso; con 0 la función sólo lee.
+        unsafe { sys::massbal_getStorage(0) * sys::M3_PER_FT3 }
+    }
+
+    /// Cambia el paso de ruteo desde el próximo `step` [s].
+    pub fn set_routing_step(&mut self, dt: f64) -> HsResult<()> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(HsError::InvalidInput(format!("paso inválido: {dt}")));
+        }
+        // SAFETY: proyecto abierto.
+        unsafe { sys::swmm_setValue(sys::SWMM_ROUTESTEP, 0, dt) };
+        Ok(())
+    }
+
+    /// Fija la cota del agua en una descarga [m].
+    pub fn set_outfall_stage(&mut self, i: usize, level: f64) -> HsResult<()> {
+        if !level.is_finite() || i >= self.count(ObjectKind::Node) {
+            return Err(HsError::InvalidInput(format!(
+                "nivel de descarga inválido: nodo {i}, cota {level}"
+            )));
+        }
+        // SAFETY: proyecto abierto; SWMM ignora los nodos que no son descarga.
+        unsafe { sys::swmm_setValue(sys::SWMM_NODE_HEAD, i as i32, level) };
+        Ok(())
     }
 
     /// Impone un caudal lateral externo en el nodo [m³/s] desde el próximo paso.
