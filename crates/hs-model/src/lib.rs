@@ -8,6 +8,7 @@ use hs_core::{HsError, HsResult};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod hydrology;
 pub mod terrain;
 pub mod vector;
 

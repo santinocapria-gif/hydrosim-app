@@ -7,6 +7,7 @@
 //!   ([`hs_model::terrain::TerrainOperation`]) y apunta a su capa madre.
 //! - Cada GeoTIFF de trabajo se verifica por SHA-256 al cargarse.
 
+pub mod hydro;
 pub mod points;
 pub mod store;
 pub mod tin;
