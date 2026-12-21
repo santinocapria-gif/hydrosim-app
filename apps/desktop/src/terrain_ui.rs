@@ -591,12 +591,7 @@ pub(crate) fn layers_panel(app: &mut AppState, ui: &mut egui::Ui) {
     ui.separator();
     crate::vector_ui::layers_panel(app, ui);
     ui.separator();
-    for (name, phase) in [
-        ("Red de drenaje", "Fase 5"),
-        ("Profundidad / velocidad", "Fase 6"),
-    ] {
-        ui.label(RichText::new(format!("{name} — {phase}")).color(theme::MUTED));
-    }
+    ui.label(RichText::new("Red de drenaje — Fase 5").color(theme::MUTED));
 }
 
 /// Propiedades de la capa de terreno activa.
@@ -862,7 +857,9 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
         scale: app.terrain.view2d.scale,
     };
     crate::hydro_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
+    crate::surface_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
     let consumed = crate::vector_ui::interact_and_paint(app, ui, &resp, &painter, &xf);
+    crate::surface_ui::paint_legend(app, &painter, rect);
     let v = &mut app.terrain.view2d;
     let pan = resp.dragged_by(egui::PointerButton::Middle)
         || resp.dragged_by(egui::PointerButton::Secondary)
@@ -914,7 +911,10 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
             .and_then(|(_, r)| r.sample_bilinear(x, y))
             .map(|z| format!("{z:.3} m"))
             .unwrap_or("sin dato".into());
-        let txt = format!("X {x:.3}   Y {y:.3}   Z {z}");
+        let mut txt = format!("X {x:.3}   Y {y:.3}   Z {z}");
+        if let Some(v) = crate::surface_ui::value_at(app, [x, y]) {
+            txt = format!("{v}   {txt}");
+        }
         let pos = egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0);
         let galley =
             painter.layout_no_wrap(txt, egui::FontId::monospace(12.0), Color32::from_gray(235));

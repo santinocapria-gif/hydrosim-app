@@ -46,6 +46,16 @@ enum Cmd {
         #[arg(long)]
         crs: Option<String>,
     },
+    /// Corre un modelo de superficie 2D del proyecto.
+    Surface {
+        project: PathBuf,
+        /// Nombre del modelo (se puede omitir si hay uno solo).
+        #[arg(long)]
+        model: Option<String>,
+        /// Carpeta de resultados; por defecto, dentro del proyecto.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+    },
     /// Corre una red SWMM (.inp en CMS) e informa el balance de continuidad.
     Swmm {
         inp: PathBuf,
@@ -104,6 +114,15 @@ fn main() -> Result<()> {
                 p.storms.len(),
                 p.subcatchments.len()
             );
+            for m in &p.surface_models {
+                println!(
+                    "Modelo 2D:   {} — celda {} m, {} bordes, {:.0} s",
+                    m.name,
+                    m.cell_size,
+                    m.boundaries.len(),
+                    m.duration_s
+                );
+            }
             if o.unclean_shutdown {
                 println!("ADVERTENCIA: la última sesión no se cerró correctamente.");
             }
@@ -193,6 +212,62 @@ fn main() -> Result<()> {
             o.project.vectors.push(layer);
             o.store.save(&o.project)?;
             o.store.close()?;
+        }
+        Cmd::Surface {
+            project,
+            model,
+            out_dir,
+        } => {
+            let o = ProjectStore::open(&project)?;
+            let (p, root) = (o.project, o.store.root().to_path_buf());
+            o.store.close()?;
+            let m = match &model {
+                Some(n) => p.surface_models.iter().find(|m| m.name == *n),
+                None if p.surface_models.len() == 1 => p.surface_models.first(),
+                None => None,
+            }
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "indicá --model; hay: {}",
+                    p.surface_models
+                        .iter()
+                        .map(|m| m.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            let dir = out_dir.unwrap_or_else(|| hs_simulation::results::new_run_dir(&root, m));
+            let job = hs_simulation::Job::new(root, &p, m.id)?;
+            let mut shown = 0;
+            let s = hs_simulation::run(
+                &job,
+                &dir,
+                |cells, warnings| {
+                    println!("{cells} celdas activas");
+                    for w in warnings {
+                        println!("  ADVERTENCIA: {w}");
+                    }
+                },
+                |p| {
+                    let pct = (100.0 * p.time_s / p.duration_s) as i32;
+                    if pct >= shown + 10 {
+                        shown = pct;
+                        println!("{pct:>4} %  t = {:.0} s, dt = {:.3} s", p.time_s, p.dt_s);
+                    }
+                },
+            )?;
+            let b = &s.balance;
+            println!("{} pasos en {:.1} s", s.steps, s.wall_s);
+            println!(
+                "Lluvia {:.3} m³, entrada {:.3}, infiltración {:.3}, salida {:.3}, queda {:.3}",
+                b.rain, b.inflow, b.infiltration, b.outflow, b.storage
+            );
+            println!("Error de volumen: {:.1e}", b.relative_error);
+            println!(
+                "Máximos: tirante {:.3} m, velocidad {:.2} m/s",
+                s.max_depth, s.max_speed
+            );
+            println!("Resultados: {}", dir.display());
         }
         Cmd::Swmm { inp, out_dir } => {
             std::fs::create_dir_all(&out_dir)?;

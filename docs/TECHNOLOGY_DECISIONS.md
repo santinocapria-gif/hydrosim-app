@@ -64,3 +64,9 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 
 ## ADR-015 Unidades
 - SI interno (m, s, m³/s) con crate `uom` en interfaces públicas; conversiones sólo en bordes (importación, UI, `.inp`).
+
+## ADR-016 Resultados 2D en GeoTIFF hasta la Fase 6
+- **Decisión**: cada instante y cada máximo es un GeoTIFF Float32 comprimido; series en CSV. Reemplaza provisoriamente a Zarr (ADR-011).
+- **Razones**: se abren directamente en QGIS para revisar el solver, sin dependencia nueva; la app muestra un instante por vez.
+- **Límite**: hasta 1000 instantes por corrida. Leer una celda en todo el tiempo obliga a abrir todos los archivos.
+- **Revisar** en Fase 6, cuando la línea de tiempo y la vista 3D necesiten lectura por bloques.

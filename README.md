@@ -2,7 +2,7 @@
 
 Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drenaje pluvial, escurrimiento superficial e inundaciones. Windows 10/11, ejecución 100 % local.
 
-> Estado: **Fase 3 — Hidrología** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). Todavía no hay solver 2D: no usar para ingeniería.
+> Estado: **Fase 4 — Superficie 2D** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El solver 2D está verificado con soluciones analíticas, pero no con los EA 2D benchmarks ni contra otro motor: no usar para ingeniería.
 
 ## Qué funciona hoy
 - Aplicación de escritorio con paneles acoplables (proyecto, capas, vistas, propiedades, simulación, registro).
@@ -10,6 +10,7 @@ Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drena
 - Motor de red EPA SWMM 5.2.4 integrado (dominio público), ejecutado en un proceso separado, con balance de continuidad.
 - Terreno (GeoTIFF, puntos→TIN), sistemas de coordenadas, DXF/DWG y edición de polígonos, en 2D y 3D.
 - Tormentas, materiales, infiltración, subcuencas, análisis topográfico y lluvia neta (sin tránsito).
+- Simulación 2D de aguas someras con lluvia, infiltración, edificios y bordes; mapas de tirante y velocidad, caudales y balance de volumen.
 - CLI `hydrosim` para uso sin interfaz.
 
 ## Compilar (Windows)
@@ -27,6 +28,7 @@ CLI:
 ```powershell
 .\target\release\hydrosim.exe swmm examples\swmm\red_simple.inp --out-dir salida
 .\target\release\hydrosim.exe new C:\Proyectos\Barrio.hsim --name "Barrio"
+.\target\release\hydrosim.exe surface C:\Proyectos\Barrio.hsim
 ```
 
 Logs de la app: `%LOCALAPPDATA%\HYDROSIM\logs`. Nivel con `HYDROSIM_LOG=debug`.

@@ -151,6 +151,14 @@ Estado (Fase 3): implementado con D8; **D∞ pendiente**. El borde del DEM y las
 - Precisión: f64 en CPU. f32 en GPU con datum local.
 - Diagnóstico por paso: dt, celda limitante, Froude máximo, celdas con h negativa corregida (debe ser 0), error de masa acumulado.
 
+Estado (Fase 4): implementado en CPU f64, con estas diferencias respecto del diseño:
+- Reconstrucción hidrostática de **Chen y Noelle (2017)** en lugar de Audusse: ésta frena láminas delgadas cuando el escalón entre celdas supera al tirante, el caso normal de lluvia sobre ladera.
+- **Segundo orden por defecto**; el primero queda como opción.
+- `h_dry` = 1e-5 m: el agua por debajo no se mueve, pero se conserva y puede infiltrar.
+- Lluvia e infiltración se aplican cada 1 s, no en cada paso hidráulico.
+- Edificios: sólo celdas bloqueadas; la lluvia del techo se reparte en las celdas vecinas.
+- **Pendientes**: curva h–Q, inercial local (5.3), EA benchmarks.
+
 ### 5.3 Solver intermedio opcional — inercial local (Bates 2010)
 Para dominios rurales grandes y flujo lento. Advertencia automática cuando Fr > 0.5 o pendientes fuertes.
 
@@ -158,6 +166,8 @@ Para dominios rurales grandes y flujo lento. Advertencia automática cuando Fr >
 - MVP: cartesiana uniforme, tamaño independiente del DEM (remuestreo con estadística por celda: mínimo/medio/cota de cordón por línea de rotura).
 - Detección de incompatibilidad: advertir si celda > 2× ancho de calle/cordón detectado, o si la celda es menor que la resolución del DEM (falsa precisión).
 - Refinamiento local: **bloques anidados 2:1** (block-structured AMR estático) en Fase 9 [I]; no estructurada triangular sólo si los benchmarks lo justifican [I].
+
+Estado (Fase 4): cartesiana uniforme con cota **promedio** por celda, y aviso si la celda es menor que la del DEM. Pendientes: cordones por línea de quiebre y aviso de celda gruesa frente al ancho de calle.
 
 ## 6. Acoplamiento 1D/2D
 
@@ -186,6 +196,8 @@ Riesgos: oscilaciones con retraso de un paso → relajación/amortiguación conf
 - GUI ↔ worker: IPC por named pipe (mensajes `postcard`) para control y progreso; datos de campo por archivos Zarr + memoria compartida para el último frame (vista "en vivo").
 - Resultados: arrays por variable (h, u, v, η) chunked en (t, y, x) con compresión; máximos/tiempo de llegada/duración calculados en línea; red 1D como series temporales por elemento. Nunca se cargan todos los pasos en RAM.
 - Checkpoints periódicos → reanudar o diagnosticar una corrida fallida.
+
+Estado (Fase 4): `hs-simulation` incluye preparación, corrida, resultados y protocolo (JSON por línea en stdout; el trabajo entra por stdin). La interfaz usa de ese crate sólo la vista previa de malla, la lectura y el protocolo: toda corrida va en el worker. Resultados en GeoTIFF (ADR-016). Sin checkpoints.
 
 ## 9. Visualización 3D (hs-render)
 - Terreno: tiles con LOD (quadtree), exageración vertical uniforme, sombreado de pendiente.

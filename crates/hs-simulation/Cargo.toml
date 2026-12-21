@@ -1,0 +1,26 @@
+[package]
+name = "hs-simulation"
+description = "Orquestador de simulaciones: del modelo del proyecto a la corrida y sus resultados."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-gis.workspace = true
+hs-terrain.workspace = true
+hs-mesh.workspace = true
+hs-surface.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

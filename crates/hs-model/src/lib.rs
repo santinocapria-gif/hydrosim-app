@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod hydrology;
+pub mod surface;
 pub mod terrain;
 pub mod vector;
 
@@ -79,6 +80,9 @@ pub struct Project {
     /// Subcuencas (Fase 3).
     #[serde(default)]
     pub subcatchments: Vec<hydrology::Subcatchment>,
+    /// Modelos de superficie 2D (Fase 4). Ver [`surface`].
+    #[serde(default)]
+    pub surface_models: Vec<surface::SurfaceModel>,
 }
 
 impl Project {
@@ -92,6 +96,7 @@ impl Project {
             materials: Vec::new(),
             storms: Vec::new(),
             subcatchments: Vec::new(),
+            surface_models: Vec::new(),
         }
     }
 
@@ -192,6 +197,29 @@ impl Project {
                     s.name
                 )));
             }
+        }
+        for s in &self.surface_models {
+            unique("modelo 2D", &s.name, s.id)?;
+            named("modelo 2D", &s.name, s.validate())?;
+            let missing = if !self.terrains.iter().any(|t| t.id == s.terrain) {
+                "terreno"
+            } else if std::iter::once(&s.default_material)
+                .chain(s.zones.iter().map(|z| &z.material))
+                .any(|id| !self.materials.iter().any(|m| m.id == *id))
+            {
+                "material"
+            } else if s
+                .storm
+                .is_some_and(|id| !self.storms.iter().any(|t| t.id == id))
+            {
+                "tormenta"
+            } else {
+                continue;
+            };
+            return Err(HsError::InvalidInput(format!(
+                "el modelo 2D '{}' se refiere a {missing} inexistente",
+                s.name
+            )));
         }
         Ok(())
     }

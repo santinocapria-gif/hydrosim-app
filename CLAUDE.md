@@ -33,5 +33,6 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-gis` GDAL/PROJ · `crates/hs-terrain` DEM/TIN · `crates/hs-render` 3D wgpu
 - `crates/hs-terrain/src/hydro.rs` análisis topográfico (D8, depresiones, cuencas): no es hidráulica
 - `crates/hs-hydrology` tormentas, infiltración (= SWMM), lluvia neta sin tránsito
+- `crates/hs-mesh` malla cartesiana · `crates/hs-surface` solver 2D · `crates/hs-simulation` corrida, resultados y protocolo del worker
 - `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
 - `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

@@ -237,3 +237,93 @@ fn rejects_invalid_or_duplicate_hydrology_items() {
     p.subcatchments[0].cover[0].fraction = 0.5;
     assert!(p.validate().is_err());
 }
+
+fn surface_project() -> Project {
+    use hs_model::surface::*;
+    use hs_model::terrain::TerrainLayer;
+    let mut p = hydrology_project();
+    let terrain = TerrainLayer {
+        id: uuid::Uuid::new_v4(),
+        name: "DEM".into(),
+        derived_from: None,
+        source_path: String::new(),
+        source_copy: None,
+        raster_file: String::new(),
+        sha256: String::new(),
+        crs_wkt: None,
+        crs_label: String::new(),
+        crs_assigned_by_user: false,
+        width: 1,
+        height: 1,
+        geo_transform: [0.0, 1.0, 0.0, 0.0, 0.0, -1.0],
+        z_min: 0.0,
+        z_max: 0.0,
+        nodata_cells: 0,
+        created_utc: Default::default(),
+        operations: vec![],
+        warnings: vec![],
+    };
+    let line = FeatureRef {
+        layer: uuid::Uuid::new_v4(),
+        feature: 7,
+    };
+    p.surface_models.push(SurfaceModel {
+        id: uuid::Uuid::new_v4(),
+        name: "Base".into(),
+        terrain: terrain.id,
+        // Sin representación exacta: el archivo no debe cambiarlos.
+        cell_size: 0.1 + 0.2,
+        domain: Some(line),
+        building_layers: vec![line.layer],
+        default_material: p.materials[0].id,
+        zones: vec![],
+        boundaries: vec![BoundaryLine {
+            name: "Arroyo".into(),
+            line,
+            condition: BoundaryCondition::Discharge(
+                TimeSeries::new(vec![(0.0, 0.0), (1234.5678901234567, 1.0 / 3.0)]).unwrap(),
+            ),
+        }],
+        perimeter: Some(BoundaryCondition::NormalDepth { slope: 0.005 }),
+        storm: Some(p.storms[0].id),
+        duration_s: 3600.0,
+        output_every_s: 300.0,
+    });
+    p.terrains.push(terrain);
+    p
+}
+
+#[test]
+fn surface_model_roundtrip_is_exact() {
+    let d = tempfile::tempdir().unwrap();
+    let p = surface_project();
+    ProjectStore::create(&pkg(&d), &p).unwrap().close().unwrap();
+    let o = ProjectStore::open(&pkg(&d)).unwrap();
+    assert_eq!(o.project, p);
+    o.store.close().unwrap();
+}
+
+#[test]
+fn rejects_inconsistent_surface_models() {
+    use hs_model::surface::{BoundaryCondition, TimeSeries};
+    surface_project().validate().unwrap();
+    let error = |f: &dyn Fn(&mut Project)| {
+        let mut p = surface_project();
+        f(&mut p);
+        p.validate().unwrap_err().to_string()
+    };
+    assert!(error(&|p| p.terrains.clear()).contains("terreno"));
+    assert!(error(&|p| p.storms.clear()).contains("tormenta"));
+    assert!(error(&|p| p.surface_models[0].cell_size = 0.0).contains("celda"));
+    let negative = BoundaryCondition::Discharge(TimeSeries::constant(-1.0));
+    assert!(
+        error(&|p| p.surface_models[0].boundaries[0].condition = negative.clone())
+            .contains("Arroyo")
+    );
+    // Lo que entra necesita una línea propia, no "el resto del contorno".
+    assert!(
+        error(&|p| p.surface_models[0].perimeter =
+            Some(BoundaryCondition::Stage(TimeSeries::constant(1.0))))
+        .contains("contorno")
+    );
+}

@@ -1,0 +1,302 @@
+//! Del modelo del proyecto a los datos del solver.
+
+use hs_core::{HsError, HsResult};
+use hs_gis::{Crs, Raster, crs::transform};
+use hs_mesh::{Grid, MeshInput, MeshReport};
+use hs_model::Project;
+use hs_model::hydrology::Hyetograph;
+use hs_model::surface::{BoundaryCondition, FeatureRef, SurfaceModel};
+use hs_model::vector::{FeatureClass, Geometry, VectorLayer, Vertex};
+use hs_surface::SurfaceMaterial;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+/// Lo necesario para correr un modelo, sin depender del archivo de proyecto:
+/// se guarda junto a los resultados para poder repetir la corrida.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    /// Carpeta del proyecto, donde están los rasters de terreno.
+    pub root: PathBuf,
+    pub project: Project,
+    pub model: Uuid,
+}
+
+impl Job {
+    /// Copia del proyecto sólo lo que usa el modelo.
+    pub fn new(root: PathBuf, project: &Project, model: Uuid) -> HsResult<Self> {
+        project.validate()?;
+        let m = project
+            .surface_models
+            .iter()
+            .find(|m| m.id == model)
+            .ok_or_else(|| HsError::InvalidInput("el modelo 2D no existe".into()))?;
+        let layers: Vec<Uuid> = m
+            .building_layers
+            .iter()
+            .copied()
+            .chain(m.zones.iter().map(|z| z.layer))
+            .chain(m.boundaries.iter().map(|b| b.line.layer))
+            .chain(m.domain.map(|d| d.layer))
+            .collect();
+        let mut p = Project::new(project.info.name.clone());
+        p.info = project.info.clone();
+        p.scenarios = project.scenarios.clone();
+        p.terrains = project.terrains.clone();
+        p.vectors = project
+            .vectors
+            .iter()
+            .filter(|v| layers.contains(&v.id))
+            .cloned()
+            .collect();
+        p.materials = project.materials.clone();
+        p.storms = project
+            .storms
+            .iter()
+            .filter(|s| Some(s.id) == m.storm)
+            .cloned()
+            .collect();
+        p.surface_models = vec![m.clone()];
+        Ok(Self {
+            root,
+            project: p,
+            model,
+        })
+    }
+
+    pub fn surface_model(&self) -> HsResult<&SurfaceModel> {
+        self.project
+            .surface_models
+            .iter()
+            .find(|m| m.id == self.model)
+            .ok_or_else(|| HsError::InvalidInput("el modelo 2D no existe".into()))
+    }
+}
+
+/// Modelo listo para integrar.
+pub struct Prepared {
+    pub grid: Grid,
+    pub report: MeshReport,
+    pub crs: Option<Crs>,
+    pub boundaries: Vec<BoundaryCondition>,
+    pub boundary_names: Vec<String>,
+    pub materials: Vec<SurfaceMaterial>,
+    pub rain: Option<Hyetograph>,
+    pub warnings: Vec<String>,
+}
+
+pub fn prepare(job: &Job) -> HsResult<Prepared> {
+    let m = job.surface_model()?;
+    let p = &job.project;
+    let terrain = p
+        .terrains
+        .iter()
+        .find(|t| t.id == m.terrain)
+        .ok_or_else(|| HsError::InvalidInput("el terreno del modelo no existe".into()))?;
+    let dem = hs_terrain::load_raster(&job.root, terrain)?;
+    prepare_on(job, &dem)
+}
+
+/// Igual que [`prepare`] con el terreno ya cargado.
+pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
+    let m = job.surface_model()?;
+    m.validate()?;
+    let p = &job.project;
+    let mut warnings = Vec::new();
+    let Some(crs) = &dem.crs else {
+        return Err(HsError::InvalidInput("el terreno no tiene CRS".into()));
+    };
+    let layers = p
+        .vectors
+        .iter()
+        .map(|l| to_crs(l, crs, &mut warnings))
+        .collect::<HsResult<Vec<_>>>()?;
+    let layer = |id: Uuid| {
+        layers
+            .iter()
+            .find(|l| l.id == id)
+            .ok_or_else(|| HsError::InvalidInput("el modelo usa una capa que ya no existe".into()))
+    };
+    let feature = |r: FeatureRef, what: &str| {
+        layer(r.layer)?
+            .feature(r.feature)
+            .map(|f| &f.geometry)
+            .ok_or_else(|| HsError::InvalidInput(format!("{what}: el elemento ya no existe")))
+    };
+    let polygons = |id: Uuid, class: FeatureClass| -> HsResult<Vec<&Geometry>> {
+        Ok(layer(id)?
+            .features
+            .iter()
+            .filter(|f| f.class == class && matches!(f.geometry, Geometry::Polygon { .. }))
+            .map(|f| &f.geometry)
+            .collect())
+    };
+    let material = |id: Uuid| {
+        p.materials
+            .iter()
+            .position(|k| k.id == id)
+            .map(|k| k as u16)
+            .ok_or_else(|| HsError::InvalidInput("el modelo usa un material inexistente".into()))
+    };
+
+    let mut buildings = Vec::new();
+    for id in &m.building_layers {
+        buildings.extend(polygons(*id, FeatureClass::Building)?);
+    }
+    let mut zones = Vec::new();
+    for z in &m.zones {
+        let polys = polygons(z.layer, z.class)?;
+        if polys.is_empty() {
+            warnings.push(format!(
+                "La capa '{}' no tiene polígonos de clase {}: esa zona no cambia nada.",
+                layer(z.layer)?.name,
+                z.class.label()
+            ));
+        }
+        zones.push((polys, material(z.material)?));
+    }
+    let mut lines = Vec::new();
+    for b in &m.boundaries {
+        lines.push(feature(b.line, &format!("borde '{}'", b.name))?);
+    }
+    let (grid, report) = hs_mesh::build(&MeshInput {
+        dem,
+        cell_size: m.cell_size,
+        domain: m.domain.map(|d| feature(d, "dominio")).transpose()?,
+        buildings,
+        manning: p.materials.iter().map(|m| m.manning_n).collect(),
+        default_material: material(m.default_material)?,
+        zones,
+        boundaries: lines,
+        perimeter: m.perimeter.is_some(),
+    })?;
+
+    for (b, n) in m.boundaries.iter().zip(&report.faces) {
+        if *n == 0 {
+            return Err(HsError::InvalidInput(format!(
+                "el borde '{}' no toca el contorno del dominio (o ese tramo ya es de otro borde): acercá la línea a menos de una celda o encerrá el tramo con un polígono",
+                b.name
+            )));
+        }
+    }
+    if m.cell_size < dem.cell_size() * 0.999 {
+        warnings.push(format!(
+            "Celda de {} m menor que la del terreno ({:.3} m): no agrega detalle topográfico.",
+            m.cell_size,
+            dem.cell_size()
+        ));
+    }
+    if report.no_terrain > 0 {
+        warnings.push(format!(
+            "{} celdas del dominio no tienen datos de terreno y quedaron afuera.",
+            report.no_terrain
+        ));
+    }
+    if report.lost_buildings > 0 {
+        warnings.push(format!(
+            "{} edificios son más chicos que la celda y no bloquean el flujo.",
+            report.lost_buildings
+        ));
+    }
+    if report.lost_roof_m2 > 0.0 {
+        warnings.push(format!(
+            "La lluvia de {:.0} m² de techos sin celdas libres alrededor no entra al modelo.",
+            report.lost_roof_m2
+        ));
+    }
+    let used: std::collections::BTreeSet<u16> = (0..grid.len())
+        .filter(|c| grid.active[*c])
+        .map(|c| grid.material[c])
+        .collect();
+    for k in used {
+        let mat = &p.materials[k as usize];
+        if mat.source.trim().is_empty() {
+            warnings.push(format!("El material '{}' no indica su fuente.", mat.name));
+        }
+    }
+    let rain = m
+        .storm
+        .and_then(|id| p.storms.iter().find(|s| s.id == id))
+        .map(|s| s.hyetograph.clone());
+    if let Some(h) = &rain
+        && h.duration_s() > m.duration_s
+    {
+        warnings.push("La simulación termina antes que la tormenta.".into());
+    }
+    if rain.is_none()
+        && !m.boundaries.iter().any(|b| {
+            matches!(
+                b.condition,
+                BoundaryCondition::Discharge(_) | BoundaryCondition::Stage(_)
+            )
+        })
+    {
+        return Err(HsError::InvalidInput(
+            "el modelo no tiene agua: elegí una tormenta o un borde con caudal o nivel".into(),
+        ));
+    }
+    if m.boundaries.is_empty() && m.perimeter.is_none() {
+        warnings.push("Todo el contorno es pared: el agua no puede salir del dominio.".into());
+    }
+    Ok(Prepared {
+        grid,
+        report,
+        crs: Some(crs.clone()),
+        boundary_names: m
+            .boundaries
+            .iter()
+            .map(|b| b.name.clone())
+            .chain(m.perimeter.as_ref().map(|_| "Resto del contorno".into()))
+            .collect(),
+        boundaries: m
+            .boundaries
+            .iter()
+            .map(|b| b.condition.clone())
+            .chain(m.perimeter.clone())
+            .collect(),
+        materials: p
+            .materials
+            .iter()
+            .map(|m| SurfaceMaterial {
+                infiltration: m.infiltration,
+                depression_m: m.depression_m,
+            })
+            .collect(),
+        rain,
+        warnings,
+    })
+}
+
+/// Capa en el CRS del terreno, transformando los vértices si hace falta.
+fn to_crs(l: &VectorLayer, target: &Crs, warnings: &mut Vec<String>) -> HsResult<VectorLayer> {
+    let mut l = l.clone();
+    let from = Crs::from_user_input(&l.crs_wkt)
+        .map_err(|e| HsError::InvalidInput(format!("capa '{}': CRS ilegible ({e})", l.name)))?;
+    if from.same_as(target)? {
+        return Ok(l);
+    }
+    warnings.push(format!(
+        "La capa '{}' se transformó de {} a {}.",
+        l.name,
+        from.label(),
+        target.label()
+    ));
+    for f in &mut l.features {
+        let mut rings: Vec<&mut [Vertex]> = match &mut f.geometry {
+            Geometry::Point(p) => vec![std::slice::from_mut(p)],
+            Geometry::LineString(v) => vec![v],
+            Geometry::Polygon { exterior, holes } => std::iter::once(exterior.as_mut_slice())
+                .chain(holes.iter_mut().map(Vec::as_mut_slice))
+                .collect(),
+        };
+        for r in &mut rings {
+            let mut xs: Vec<f64> = r.iter().map(|v| v[0]).collect();
+            let mut ys: Vec<f64> = r.iter().map(|v| v[1]).collect();
+            transform(&from, target, &mut xs, &mut ys)?;
+            for (v, (x, y)) in r.iter_mut().zip(xs.into_iter().zip(ys)) {
+                (v[0], v[1]) = (x, y);
+            }
+        }
+    }
+    Ok(l)
+}

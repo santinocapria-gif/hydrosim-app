@@ -38,6 +38,33 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 
 El contraste con SWMM valida la infiltración, no la lluvia neta como predicción de caudal: no hay tránsito.
 
+## Cobertura agregada en Fase 4
+Casos con solución exacta (`crates/hs-surface/tests/analytic.rs`; L1 relativo salvo indicación, valores medidos):
+
+| Caso | Mallas | Error | Qué ejercita |
+|---|---|---|---|
+| Lago en reposo, lecho irregular con isla y obstáculos | 40×30 | velocidad < 1e-10 m/s | equilibrio, 1.º y 2.º orden |
+| Ritter (rotura sobre seco) | 200 / 400 / 800 | 2,5 / 1,3 / 0,65 mm medio sobre 1 m | frente seco |
+| Stoker (rotura sobre mojado) | 200 / 400 / 800 | 2,8 / 1,4 / 0,68 mm medio sobre 1 m | salto |
+| Thacker (plano que rota, un período) | 50² / 100² / 200² | 4,9 / 1,7 / 0,6 % | seco/mojado 2D |
+| MacDonald subcrítico | 50 / 100 / 200 | 0,11 / 0,04 / 0,015 % | fricción, caudal y nivel impuestos |
+| MacDonald supercrítico | 50 / 100 / 200 | 0,11 / 0,07 / 0,06 % | fricción, descarga libre |
+| Lámina delgada en ladera | 60 | < 0,5 % del tirante normal | escalones mayores que el tirante |
+| Onda cinemática (lluvia sobre plano) | 50 | −2,7 / −1,5 / −1,0 % de caudal a 0,4 / 0,6 / 0,8 tc; < 0,2 % en equilibrio | lluvia y salida |
+
+En MacDonald supercrítico el error casi deja de bajar al refinar. Con 200 celdas el resto (hasta 3 mm) está hacia el final del tramo, donde el perfil elegido es casi crítico (Froude ≈ 1) y el tirante es muy sensible; no cambia con más tiempo de simulación.
+
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| Balance | terreno rugoso con lluvia, infiltración, obstáculos, entrada y salida | Error relativo < 1e-11 |
+| Infiltración 2D | contra el balance vertical de Fase 3; nunca más que el agua disponible | Mismo modelo que SWMM |
+| Simetría | el mismo caso girado 90°, 180° y 270° | El esquema no distingue ejes |
+| `hs-mesh` | cota promedio, NoData, recorte, techos que conservan lluvia, zonas, bordes, rechazos | La malla representa lo dibujado |
+| `hs-simulation` | proyecto → resultados en disco: volumen de los mapas = balance, integral del hidrograma = volumen salido, corridas incompletas no listadas, capas en otro CRS | Lo guardado es lo calculado |
+| `hs-project` | migración a v5, modelo 2D ida y vuelta exacta | No se guardan modelos inconsistentes |
+
+**Pendiente para declarar validado el solver**: EA 2D benchmarks 1–8 (sus datos no están en el repositorio) y comparación con otro motor (Fase 7).
+
 Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).
 
 ## Política

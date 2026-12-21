@@ -1,0 +1,191 @@
+//! Malla de cálculo. Fila 0 al norte; `x` crece al este e `y` al norte.
+
+use hs_core::{HsError, HsResult};
+
+/// Lado de una celda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    West,
+    East,
+    North,
+    South,
+}
+
+impl Side {
+    pub const ALL: [Self; 4] = [Self::West, Self::East, Self::North, Self::South];
+
+    /// Desplazamiento (columna, fila) hacia la celda vecina.
+    pub fn offset(self) -> (i64, i64) {
+        match self {
+            Self::West => (-1, 0),
+            Self::East => (1, 0),
+            Self::North => (0, -1),
+            Self::South => (0, 1),
+        }
+    }
+}
+
+/// Cara del contorno con una condición de borde. Las caras del contorno que
+/// no figuran son pared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundaryFace {
+    pub cell: u32,
+    pub side: Side,
+    /// Índice de la condición de borde.
+    pub boundary: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grid {
+    pub nx: usize,
+    pub ny: usize,
+    /// Tamaño de celda (m).
+    pub dx: f64,
+    /// Esquina noroeste en coordenadas del CRS.
+    pub origin: [f64; 2],
+    /// Cota de fondo (m).
+    pub z: Vec<f64>,
+    /// `false`: fuera del dominio u obstáculo.
+    pub active: Vec<bool>,
+    /// Manning (s/m^⅓).
+    pub manning: Vec<f64>,
+    /// Índice de material.
+    pub material: Vec<u16>,
+    /// Área que capta lluvia relativa a la de la celda (>1 si recibe techos).
+    pub rain_factor: Vec<f64>,
+    pub faces: Vec<BoundaryFace>,
+}
+
+impl Grid {
+    /// Malla rectangular completa, con cota en función del centro de celda.
+    pub fn rectangular(
+        nx: usize,
+        ny: usize,
+        dx: f64,
+        manning: f64,
+        z: impl Fn(f64, f64) -> f64,
+    ) -> Self {
+        let n = nx * ny;
+        let mut g = Self {
+            nx,
+            ny,
+            dx,
+            origin: [0.0, ny as f64 * dx],
+            z: vec![0.0; n],
+            active: vec![true; n],
+            manning: vec![manning; n],
+            material: vec![0; n],
+            rain_factor: vec![1.0; n],
+            faces: Vec::new(),
+        };
+        for c in 0..n {
+            let [x, y] = g.center(c);
+            g.z[c] = z(x, y);
+        }
+        g
+    }
+
+    pub fn len(&self) -> usize {
+        self.nx * self.ny
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn cell_area(&self) -> f64 {
+        self.dx * self.dx
+    }
+
+    /// Centro de la celda en coordenadas del CRS.
+    pub fn center(&self, c: usize) -> [f64; 2] {
+        [
+            self.origin[0] + ((c % self.nx) as f64 + 0.5) * self.dx,
+            self.origin[1] - ((c / self.nx) as f64 + 0.5) * self.dx,
+        ]
+    }
+
+    /// Celda vecina activa.
+    pub fn neighbor(&self, c: usize, side: Side) -> Option<usize> {
+        let (dx, dy) = side.offset();
+        let (x, y) = ((c % self.nx) as i64 + dx, (c / self.nx) as i64 + dy);
+        if x < 0 || y < 0 || x >= self.nx as i64 || y >= self.ny as i64 {
+            return None;
+        }
+        let k = y as usize * self.nx + x as usize;
+        self.active[k].then_some(k)
+    }
+
+    /// Asigna `boundary` a todas las caras de borde del lado indicado de la
+    /// malla rectangular.
+    pub fn set_side(&mut self, side: Side, boundary: u16) {
+        for c in 0..self.len() {
+            let (x, y) = (c % self.nx, c / self.nx);
+            let on = match side {
+                Side::West => x == 0,
+                Side::East => x == self.nx - 1,
+                Side::North => y == 0,
+                Side::South => y == self.ny - 1,
+            };
+            if on && self.active[c] {
+                self.faces.push(BoundaryFace {
+                    cell: c as u32,
+                    side,
+                    boundary,
+                });
+            }
+        }
+    }
+
+    pub fn active_cells(&self) -> usize {
+        self.active.iter().filter(|a| **a).count()
+    }
+
+    pub fn validate(&self) -> HsResult<()> {
+        let bad = |m: &str| Err(HsError::InvalidInput(format!("malla: {m}")));
+        let n = self.len();
+        if n == 0 || n >= u32::MAX as usize {
+            return bad("cantidad de celdas inválida");
+        }
+        if !(self.dx.is_finite() && self.dx > 0.0) {
+            return bad("tamaño de celda inválido");
+        }
+        if [
+            self.z.len(),
+            self.active.len(),
+            self.manning.len(),
+            self.material.len(),
+            self.rain_factor.len(),
+        ]
+        .iter()
+        .any(|l| *l != n)
+        {
+            return bad("arreglos de distinto tamaño");
+        }
+        if self.active_cells() == 0 {
+            return bad("no hay celdas activas");
+        }
+        for c in (0..n).filter(|c| self.active[*c]) {
+            if !self.z[c].is_finite() {
+                return bad("celda activa sin cota");
+            }
+            if !(self.manning[c].is_finite() && self.manning[c] >= 0.0) {
+                return bad("Manning inválido");
+            }
+            if !(self.rain_factor[c].is_finite() && self.rain_factor[c] >= 0.0) {
+                return bad("factor de lluvia inválido");
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for f in &self.faces {
+            let c = f.cell as usize;
+            if c >= n || !self.active[c] || self.neighbor(c, f.side).is_some() {
+                return bad("condición de borde en una cara que no es del contorno");
+            }
+            if !seen.insert((f.cell, f.side.offset())) {
+                return bad("dos condiciones de borde en la misma cara");
+            }
+        }
+        Ok(())
+    }
+}

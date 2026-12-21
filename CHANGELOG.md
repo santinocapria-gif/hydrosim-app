@@ -1,5 +1,29 @@
 # Changelog
 
+## [Sin publicar] — Fase 4: Superficie 2D
+### Agregado
+- `hs-surface`: solver de aguas someras completas en CPU f64. Volúmenes finitos HLLC, segundo orden (MUSCL + Heun), reconstrucción hidrostática de Chen y Noelle, seco/mojado sin descartar agua, fricción de Manning implícita, paso adaptativo por CFL.
+- Lluvia e infiltración por celda (los cuatro métodos de `hs-hydrology`) y retención en depresiones.
+- Bordes: pared, descarga libre, tirante normal, caudal Q(t) y nivel η(t).
+- `hs-mesh`: malla cartesiana desde el terreno (cota promedio por celda), dominio por polígono, edificios que bloquean el flujo y descargan su lluvia en las celdas vecinas, zonas de material, bordes por línea o polígono.
+- `hs-simulation`: arma, corre y guarda. Resultados en `runs/2d/<corrida>/`: GeoTIFF de tirante y velocidad por instante, máximos (tirante, velocidad, h·v) y llegada; `serie.csv`; `corrida.json` para repetirla; `resumen.json` sólo si terminó.
+- Escritorio: panel Superficie 2D (modelo, malla, corrida con avance y cancelación) y Resultados (balance, caudal por borde, mapas en la vista 2D con escala y lectura bajo el cursor).
+- CLI: `surface <proyecto> [--model] [--out-dir]`. Worker: `surface`.
+- Esquema de proyecto v5 (tabla `surface_model`), migración con backup previo.
+- Las capas en otro CRS se transforman al del terreno al armar la malla.
+- `hs-surface/examples/rendimiento.rs`: celdas·paso por segundo.
+
+### Corregido
+- Los números guardados en JSON podían cambiar en el último dígito al releerlos.
+- Los diálogos se abrían sobre el menú; ahora, centrados.
+
+### Limitaciones conocidas
+- **Solver sin contrastar con los EA 2D benchmarks** (faltan los datos): validado sólo con soluciones analíticas y balance. Falta además compararlo con otro motor.
+- Pendientes: solver inercial local, curva h–Q, lluvia variable en el espacio, reanudar una corrida.
+- La celda usa la cota promedio: cordones y muros más angostos que la celda se pierden.
+- Los techos descargan en todo su perímetro, sin retención.
+- El agua no se ve todavía en 3D (Fase 6).
+
 ## [Sin publicar] — Fase 3: Hidrología
 ### Agregado
 - `hs-hydrology`: tormentas por bloques alternos (IDF por fórmula o tabla, sin extrapolar), uniformes y desde archivo (intensidad, incremental o acumulada; coma decimal).

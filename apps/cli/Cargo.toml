@@ -15,6 +15,7 @@ hs-core.workspace = true
 hs-model.workspace = true
 hs-project.workspace = true
 hs-network.workspace = true
+hs-simulation.workspace = true
 hs-gis.workspace = true
 hs-terrain.workspace = true
 hs-cad.workspace = true

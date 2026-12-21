@@ -4,7 +4,7 @@ use hs_core::{HsError, HsResult};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Versión de esquema que escribe esta compilación.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Migraciones: índice i lleva de la versión i a la i+1.
 const MIGRATIONS: &[&str] = &[
@@ -67,6 +67,14 @@ const MIGRATIONS: &[&str] = &[
         json TEXT NOT NULL
     );
     CREATE TABLE subcatchment (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    "#,
+    // 4 -> 5 (Fase 4): modelos de superficie 2D.
+    r#"
+    CREATE TABLE surface_model (
         id   TEXT PRIMARY KEY NOT NULL,
         ord  INTEGER NOT NULL,
         json TEXT NOT NULL
@@ -167,7 +175,7 @@ mod tests {
             [],
         )
         .unwrap();
-        for t in ["material", "storm", "subcatchment"] {
+        for t in ["material", "storm", "subcatchment", "surface_model"] {
             c.execute(
                 &format!("INSERT INTO {t}(id,ord,json) VALUES('a',0,'{{}}')"),
                 [],

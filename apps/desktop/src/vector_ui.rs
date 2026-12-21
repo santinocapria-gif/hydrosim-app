@@ -7,6 +7,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use hs_cad::{CadDrawing, ImportOptions};
 use hs_gis::Crs;
+use hs_model::surface::FeatureRef;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_vector::algo::{
     closest_on_segment, dist, length, point_in_ring, polygon_area, signed_area, triangulate_ring,
@@ -245,6 +246,29 @@ pub(crate) struct SelectedPolygons {
     pub(crate) crs_wkt: String,
     /// Id del elemento y área neta en unidades² del CRS.
     pub(crate) items: Vec<(u64, f64)>,
+}
+
+/// Elementos seleccionados de la capa activa y si son polígonos.
+pub(crate) fn selected_refs(app: &AppState) -> Vec<(FeatureRef, bool)> {
+    let Some(l) = layers(app).iter().find(|l| app.vector.active == Some(l.id)) else {
+        return Vec::new();
+    };
+    app.vector
+        .selection
+        .iter()
+        .filter_map(|id| {
+            let f = l.feature(*id)?;
+            let r = FeatureRef {
+                layer: l.id,
+                feature: *id,
+            };
+            match f.geometry {
+                Geometry::Point(_) => None,
+                Geometry::LineString(_) => Some((r, false)),
+                Geometry::Polygon { .. } => Some((r, true)),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn selected_polygons(app: &AppState) -> SelectedPolygons {
@@ -1010,11 +1034,13 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
     let view = xf.world_rect();
     let visible =
         |b: [f64; 4]| b[2] >= view[0] && b[0] <= view[2] && b[3] >= view[1] && b[1] <= view[3];
+    let over_map = crate::surface_ui::map_visible(app);
     let v = &app.vector;
     for l in layers(app).iter().filter(|l| !v.hidden.contains(&l.id)) {
         let active = v.active == Some(l.id);
-        // Relleno (un solo mesh por capa).
-        if let Some(tris) = v.fill.tris.get(&l.id) {
+        // Relleno (un solo mesh por capa). Sobre un mapa de resultados
+        // alteraría los colores de la escala: quedan sólo los contornos.
+        if let Some(tris) = v.fill.tris.get(&l.id).filter(|_| !over_map) {
             let mut mesh = egui::Mesh::default();
             for (t, c) in tris {
                 let b = [
