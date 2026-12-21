@@ -38,14 +38,7 @@ impl Idf {
                 }
             }
             Idf::Table(v) => {
-                if v.len() < 2
-                    || v.windows(2).any(|w| w[1].0 <= w[0].0)
-                    || v.iter().any(|p| !(p.0 > 0.0 && p.1 > 0.0))
-                {
-                    return bad(
-                        "tabla IDF: se necesitan 2 o más duraciones crecientes y positivas",
-                    );
-                }
+                check_table(v)?;
                 let (lo, hi) = (v[0].0, v[v.len() - 1].0);
                 if d_min < lo || d_min > hi {
                     return bad(format!(
@@ -59,6 +52,24 @@ impl Idf {
             }
         }
     }
+}
+
+fn check_table(v: &[(f64, f64)]) -> HsResult<()> {
+    if v.len() < 2
+        || v.windows(2).any(|w| w[1].0 <= w[0].0)
+        || v.iter().any(|p| !(p.0 > 0.0 && p.1 > 0.0))
+    {
+        return bad("tabla IDF: se necesitan 2 o más duraciones crecientes y positivas");
+    }
+    Ok(())
+}
+
+/// Tabla IDF desde texto: `duración[min] intensidad[mm/h]` por línea, con los
+/// mismos separadores que [`parse_series`].
+pub fn parse_idf_table(text: &str) -> HsResult<Idf> {
+    let v = parse_pairs(text)?;
+    check_table(&v)?;
+    Ok(Idf::Table(v))
 }
 
 /// Bloques alternos (Chow, Maidment y Mays, 1988, §14.4). `peak` ∈ [0,1] es
@@ -146,6 +157,41 @@ pub enum SeriesKind {
 /// o coma. Con `;` o tabulación se acepta coma decimal. En intensidad e
 /// incremental, el último intervalo dura lo mismo que el anterior.
 pub fn parse_series(text: &str, kind: SeriesKind) -> HsResult<Hyetograph> {
+    let pts = parse_pairs(text)?;
+    if pts[0].0 < 0.0 || pts.windows(2).any(|w| w[1].0 <= w[0].0) {
+        return bad("los tiempos deben ser crecientes y no negativos");
+    }
+    let n = pts.len();
+    let mut edges: Vec<f64> = pts.iter().map(|p| p.0 * 60.0).collect();
+    let mut inten = Vec::with_capacity(n);
+    if kind == SeriesKind::CumulativeMm {
+        if pts.windows(2).any(|w| w[1].1 < w[0].1) || pts[0].1 < 0.0 {
+            return bad("la lluvia acumulada no puede decrecer");
+        }
+        if pts[0].1 > 0.0 {
+            if pts[0].0 == 0.0 {
+                return bad("la lluvia acumulada en t = 0 debe ser 0");
+            }
+            edges.insert(0, 0.0);
+            inten.push(pts[0].1 * MM / edges[1]);
+        }
+        for w in pts.windows(2) {
+            inten.push((w[1].1 - w[0].1) * MM / ((w[1].0 - w[0].0) * 60.0));
+        }
+    } else {
+        edges.push(2.0 * edges[n - 1] - edges[n - 2]);
+        for (k, p) in pts.iter().enumerate() {
+            inten.push(match kind {
+                SeriesKind::IntensityMmH => p.1 * MM_H,
+                _ => p.1 * MM / (edges[k + 1] - edges[k]),
+            });
+        }
+    }
+    Hyetograph::new(edges, inten)
+}
+
+/// Dos números por línea; se admite una línea de encabezado y comentarios #.
+fn parse_pairs(text: &str) -> HsResult<Vec<(f64, f64)>> {
     let mut pts: Vec<(f64, f64)> = Vec::new();
     let mut header_allowed = true;
     for (k, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -178,34 +224,5 @@ pub fn parse_series(text: &str, kind: SeriesKind) -> HsResult<Hyetograph> {
     if pts.len() < 2 {
         return bad("se necesitan al menos dos filas de datos");
     }
-    if pts[0].0 < 0.0 || pts.windows(2).any(|w| w[1].0 <= w[0].0) {
-        return bad("los tiempos deben ser crecientes y no negativos");
-    }
-    let n = pts.len();
-    let mut edges: Vec<f64> = pts.iter().map(|p| p.0 * 60.0).collect();
-    let mut inten = Vec::with_capacity(n);
-    if kind == SeriesKind::CumulativeMm {
-        if pts.windows(2).any(|w| w[1].1 < w[0].1) || pts[0].1 < 0.0 {
-            return bad("la lluvia acumulada no puede decrecer");
-        }
-        if pts[0].1 > 0.0 {
-            if pts[0].0 == 0.0 {
-                return bad("la lluvia acumulada en t = 0 debe ser 0");
-            }
-            edges.insert(0, 0.0);
-            inten.push(pts[0].1 * MM / edges[1]);
-        }
-        for w in pts.windows(2) {
-            inten.push((w[1].1 - w[0].1) * MM / ((w[1].0 - w[0].0) * 60.0));
-        }
-    } else {
-        edges.push(2.0 * edges[n - 1] - edges[n - 2]);
-        for (k, p) in pts.iter().enumerate() {
-            inten.push(match kind {
-                SeriesKind::IntensityMmH => p.1 * MM_H,
-                _ => p.1 * MM / (edges[k + 1] - edges[k]),
-            });
-        }
-    }
-    Hyetograph::new(edges, inten)
+    Ok(pts)
 }

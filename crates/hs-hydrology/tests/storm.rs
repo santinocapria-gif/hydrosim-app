@@ -131,3 +131,15 @@ fn curve_number_matches_closed_form() {
     let (p, s) = (h.total_depth_m(), 0.0635);
     assert!((b.excess - p * p / (p + s)).abs() < 1e-12);
 }
+
+#[test]
+fn parses_idf_table_with_decimal_comma() {
+    use hs_hydrology::storm::parse_idf_table;
+    let Idf::Table(t) = parse_idf_table("min;mm/h\n5;120,5\n10;90\n60;40\n").unwrap() else {
+        panic!("tabla");
+    };
+    assert_eq!(t, vec![(5.0, 120.5), (10.0, 90.0), (60.0, 40.0)]);
+    // Duraciones desordenadas o una sola fila: se rechaza al ingresar.
+    assert!(parse_idf_table("10;90\n5;120\n").is_err());
+    assert!(parse_idf_table("10;90\n").is_err());
+}
