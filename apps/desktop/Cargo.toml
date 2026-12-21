@@ -18,6 +18,7 @@ hs-gis.workspace = true
 hs-terrain.workspace = true
 hs-render.workspace = true
 hs-vector.workspace = true
+hs-hydrology.workspace = true
 hs-cad.workspace = true
 uuid.workspace = true
 eframe.workspace = true

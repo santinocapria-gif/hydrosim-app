@@ -9,13 +9,19 @@ pub fn signed_area(ring: &[Vertex]) -> f64 {
     if n < 3 {
         return 0.0;
     }
+    // Relativo al primer vértice: con coordenadas ~10⁶ no se cancelan dígitos.
+    let o = ring[0];
     let mut a = 0.0;
-    for i in 0..n {
-        let p = ring[i];
-        let q = ring[(i + 1) % n];
-        a += p[0] * q[1] - q[0] * p[1];
+    for w in ring[1..].windows(2) {
+        let (p, q) = (w[0], w[1]);
+        a += (p[0] - o[0]) * (q[1] - o[1]) - (q[0] - o[0]) * (p[1] - o[1]);
     }
     0.5 * a
+}
+
+/// Área de un polígono descontando los huecos.
+pub fn polygon_area(exterior: &[Vertex], holes: &[Vec<Vertex>]) -> f64 {
+    signed_area(exterior).abs() - holes.iter().map(|h| signed_area(h).abs()).sum::<f64>()
 }
 
 /// Longitud plana de una polilínea (abierta).
@@ -224,6 +230,28 @@ mod tests {
         let mut cw = sq;
         cw.reverse();
         assert_eq!(signed_area(&cw), -6.0);
+    }
+
+    /// Coordenadas POSGAR (~6·10⁶): sin trasladar se pierden milésimas de m².
+    #[test]
+    fn area_is_exact_with_large_coordinates() {
+        let (x, y) = (5_512_345.123, 6_170_987.377);
+        let r = [
+            [x, y, 0.0],
+            [x + 0.1, y, 0.0],
+            [x + 0.1, y + 0.1, 0.0],
+            [x, y + 0.1, 0.0],
+        ];
+        assert!((signed_area(&r) - 0.01).abs() < 1e-7, "{}", signed_area(&r));
+    }
+
+    #[test]
+    fn polygon_area_subtracts_holes() {
+        let sq = |a: f64, b: f64| vec![[a, a, 0.0], [b, a, 0.0], [b, b, 0.0], [a, b, 0.0]];
+        assert_eq!(polygon_area(&sq(0.0, 10.0), &[sq(1.0, 3.0)]), 96.0);
+        let mut cw = sq(0.0, 10.0);
+        cw.reverse();
+        assert_eq!(polygon_area(&cw, &[sq(1.0, 3.0), sq(4.0, 5.0)]), 95.0);
     }
 
     #[test]

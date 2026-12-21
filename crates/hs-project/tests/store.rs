@@ -166,3 +166,74 @@ fn vector_layers_roundtrip() {
     assert_eq!(o.project, p);
     o.store.close().unwrap();
 }
+
+fn hydrology_project() -> Project {
+    use hs_model::hydrology::*;
+    let mut p = Project::new("H");
+    let m = Material {
+        id: uuid::Uuid::new_v4(),
+        name: "Césped".into(),
+        manning_n: 0.03,
+        depression_m: 0.004,
+        infiltration: InfiltrationModel::Horton {
+            f0_m_s: 50.0 * MM_H,
+            fmin_m_s: 5.0 * MM_H,
+            decay_1_s: 1e-3,
+            dry_time_s: 604_800.0,
+            max_total_m: None,
+        },
+        source: "ensayo de campo".into(),
+    };
+    p.subcatchments.push(Subcatchment {
+        id: uuid::Uuid::new_v4(),
+        name: "S1".into(),
+        area_m2: 1234.5,
+        cover: vec![Cover {
+            material: m.id,
+            fraction: 1.0,
+        }],
+        origin: "ingresada".into(),
+    });
+    p.materials.push(m);
+    p.storms.push(Storm {
+        id: uuid::Uuid::new_v4(),
+        name: "T5".into(),
+        hyetograph: Hyetograph::new(vec![0.0, 300.0, 600.0], vec![1e-5, 2e-5]).unwrap(),
+        description: "uniforme".into(),
+    });
+    p
+}
+
+#[test]
+fn hydrology_roundtrip() {
+    let d = tempfile::tempdir().unwrap();
+    let p = hydrology_project();
+    let mut s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    s.save(&p).unwrap();
+    s.close().unwrap();
+    let o = ProjectStore::open(&pkg(&d)).unwrap();
+    assert_eq!(o.project, p);
+    o.store.close().unwrap();
+}
+
+#[test]
+fn rejects_subcatchment_with_unknown_material() {
+    let mut p = hydrology_project();
+    p.validate().unwrap();
+    p.materials.clear();
+    let e = p.validate().unwrap_err().to_string();
+    assert!(e.contains("S1") && e.contains("material"), "{e}");
+}
+
+#[test]
+fn rejects_invalid_or_duplicate_hydrology_items() {
+    let mut p = hydrology_project();
+    p.materials[0].manning_n = 0.0;
+    assert!(p.validate().is_err());
+    let mut p = hydrology_project();
+    p.storms.push(p.storms[0].clone());
+    assert!(p.validate().is_err());
+    let mut p = hydrology_project();
+    p.subcatchments[0].cover[0].fraction = 0.5;
+    assert!(p.validate().is_err());
+}

@@ -1341,6 +1341,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hs-hydrology"
+version = "0.1.0"
+dependencies = [
+ "hs-core",
+ "hs-model",
+ "hs-network",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "hs-model"
 version = "0.1.0"
 dependencies = [
@@ -1368,6 +1379,7 @@ dependencies = [
  "hs-core",
  "hs-model",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "tracing",
@@ -1446,6 +1458,7 @@ dependencies = [
  "hs-cad",
  "hs-core",
  "hs-gis",
+ "hs-hydrology",
  "hs-model",
  "hs-project",
  "hs-render",

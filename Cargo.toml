@@ -11,6 +11,7 @@ members = [
     "crates/hs-render",
     "crates/hs-vector",
     "crates/hs-cad",
+    "crates/hs-hydrology",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -34,6 +35,7 @@ hs-terrain = { path = "crates/hs-terrain" }
 hs-render = { path = "crates/hs-render" }
 hs-vector = { path = "crates/hs-vector" }
 hs-cad = { path = "crates/hs-cad" }
+hs-hydrology = { path = "crates/hs-hydrology" }
 
 anyhow = "1"
 thiserror = "2"

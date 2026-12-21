@@ -8,6 +8,7 @@ use hs_core::{HsError, HsResult};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod hydrology;
 pub mod terrain;
 pub mod vector;
 
@@ -69,6 +70,15 @@ pub struct Project {
     /// Capas vectoriales (Fase 2). Ver [`vector`].
     #[serde(default)]
     pub vectors: Vec<vector::VectorLayer>,
+    /// Materiales de superficie (Fase 3). Ver [`hydrology`].
+    #[serde(default)]
+    pub materials: Vec<hydrology::Material>,
+    /// Tormentas (Fase 3).
+    #[serde(default)]
+    pub storms: Vec<hydrology::Storm>,
+    /// Subcuencas (Fase 3).
+    #[serde(default)]
+    pub subcatchments: Vec<hydrology::Subcatchment>,
 }
 
 impl Project {
@@ -79,6 +89,9 @@ impl Project {
             scenarios: vec![Scenario::new("Base")],
             terrains: Vec::new(),
             vectors: Vec::new(),
+            materials: Vec::new(),
+            storms: Vec::new(),
+            subcatchments: Vec::new(),
         }
     }
 
@@ -139,6 +152,45 @@ impl Project {
                         f.id, v.name
                     )));
                 }
+            }
+        }
+        self.validate_hydrology()
+    }
+
+    fn validate_hydrology(&self) -> HsResult<()> {
+        let named = |what: &str, name: &str, r: HsResult<()>| {
+            r.map_err(|e| match e {
+                HsError::InvalidInput(m) => HsError::InvalidInput(format!("{what} '{name}': {m}")),
+                e => e,
+            })
+        };
+        let mut ids = std::collections::HashSet::new();
+        let mut unique = |what: &str, name: &str, id: Uuid| {
+            if ids.insert(id) {
+                Ok(())
+            } else {
+                Err(HsError::InvalidInput(format!("{what} duplicado: {name}")))
+            }
+        };
+        for m in &self.materials {
+            unique("material", &m.name, m.id)?;
+            named("material", &m.name, m.validate())?;
+        }
+        for s in &self.storms {
+            unique("tormenta", &s.name, s.id)?;
+            named("tormenta", &s.name, s.validate())?;
+        }
+        for s in &self.subcatchments {
+            unique("subcuenca", &s.name, s.id)?;
+            named("subcuenca", &s.name, s.validate())?;
+            if s.cover
+                .iter()
+                .any(|c| !self.materials.iter().any(|m| m.id == c.material))
+            {
+                return Err(HsError::InvalidInput(format!(
+                    "la subcuenca '{}' usa un material inexistente",
+                    s.name
+                )));
             }
         }
         Ok(())

@@ -4,7 +4,7 @@ use hs_core::{HsError, HsResult};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Versión de esquema que escribe esta compilación.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Migraciones: índice i lleva de la versión i a la i+1.
 const MIGRATIONS: &[&str] = &[
@@ -49,6 +49,24 @@ const MIGRATIONS: &[&str] = &[
     // 2 -> 3 (Fase 2): capas vectoriales (CAD importado y dibujo propio).
     r#"
     CREATE TABLE vector_layer (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    "#,
+    // 3 -> 4 (Fase 3): hidrología.
+    r#"
+    CREATE TABLE material (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    CREATE TABLE storm (
+        id   TEXT PRIMARY KEY NOT NULL,
+        ord  INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    CREATE TABLE subcatchment (
         id   TEXT PRIMARY KEY NOT NULL,
         ord  INTEGER NOT NULL,
         json TEXT NOT NULL
@@ -149,6 +167,13 @@ mod tests {
             [],
         )
         .unwrap();
+        for t in ["material", "storm", "subcatchment"] {
+            c.execute(
+                &format!("INSERT INTO {t}(id,ord,json) VALUES('a',0,'{{}}')"),
+                [],
+            )
+            .unwrap();
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ enum Tab {
     Layers,
     View2D,
     View3D,
+    Hydrology,
     Properties,
     Simulation,
     Results,
@@ -33,6 +34,7 @@ impl Tab {
             Tab::Layers => "Capas",
             Tab::View2D => "Vista 2D",
             Tab::View3D => "Vista 3D",
+            Tab::Hydrology => "Hidrología",
             Tab::Properties => "Propiedades",
             Tab::Simulation => "Simulación",
             Tab::Results => "Resultados",
@@ -100,6 +102,7 @@ pub(crate) struct AppState {
     pub(crate) open: Option<OpenProject>,
     pub(crate) terrain: crate::terrain_ui::TerrainUi,
     pub(crate) vector: crate::vector_ui::VectorUi,
+    pub(crate) hydro: crate::hydro_ui::HydroUi,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -126,6 +129,7 @@ impl AppState {
             open: None,
             terrain: crate::terrain_ui::TerrainUi::default(),
             vector: crate::vector_ui::VectorUi::default(),
+            hydro: crate::hydro_ui::HydroUi::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -244,6 +248,7 @@ impl AppState {
         self.terrain = crate::terrain_ui::TerrainUi::default();
         self.terrain.active = project.terrains.first().map(|t| t.id);
         self.vector = crate::vector_ui::VectorUi::default();
+        self.hydro = crate::hydro_ui::HydroUi::default();
         self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
             store,
@@ -287,6 +292,7 @@ impl AppState {
     fn close_project(&mut self) {
         self.terrain = crate::terrain_ui::TerrainUi::default();
         self.vector = crate::vector_ui::VectorUi::default();
+        self.hydro = crate::hydro_ui::HydroUi::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             match o.store.close() {
@@ -608,7 +614,11 @@ impl eframe::App for HydrosimApp {
         st.poll_worker();
         crate::terrain_ui::poll(st);
         crate::vector_ui::poll(st);
-        if crate::terrain_ui::busy_label(st).is_some() || st.vector.busy {
+        crate::hydro_ui::poll(st);
+        if crate::terrain_ui::busy_label(st).is_some()
+            || st.vector.busy
+            || crate::hydro_ui::busy(st)
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         st.autosave_tick();
@@ -713,6 +723,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Activity => activity(app, ui),
             Tab::View2D => crate::terrain_ui::view2d(app, ui),
             Tab::View3D => crate::terrain_ui::view3d(app, ui, self.render_state),
+            Tab::Hydrology => crate::hydro_ui::panel(app, ui),
             Tab::Layers => crate::terrain_ui::layers_panel(app, ui),
             Tab::Results => future(ui, "Resultados", "Fase 4 / Fase 8"),
             Tab::Timeline => future(ui, "Línea de tiempo", "Fase 6"),
@@ -761,12 +772,28 @@ fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {
                         ui.label(format!("{} ({})", v.name, v.features.len()));
                     }
                 });
-            for (name, phase) in [
-                ("Materiales", "Fase 3"),
-                ("Tormentas", "Fase 3"),
-                ("Red de drenaje", "Fase 5"),
-                ("Mallas", "Fase 4"),
-            ] {
+            let p = &o.project;
+            let names = |ui: &mut egui::Ui, title: &str, items: Vec<&String>| {
+                egui::CollapsingHeader::new(format!("{title} ({})", items.len()))
+                    .id_salt(title)
+                    .show(ui, |ui| {
+                        for n in items {
+                            ui.label(n);
+                        }
+                    });
+            };
+            names(
+                ui,
+                "Materiales",
+                p.materials.iter().map(|m| &m.name).collect(),
+            );
+            names(ui, "Tormentas", p.storms.iter().map(|s| &s.name).collect());
+            names(
+                ui,
+                "Subcuencas",
+                p.subcatchments.iter().map(|s| &s.name).collect(),
+            );
+            for (name, phase) in [("Red de drenaje", "Fase 5"), ("Mallas", "Fase 4")] {
                 ui.label(RichText::new(format!("{name} — {phase}")).color(theme::MUTED));
             }
         });
@@ -943,7 +970,7 @@ fn activity(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn default_layout() -> DockState<Tab> {
-    let mut d = DockState::new(vec![Tab::View2D, Tab::View3D]);
+    let mut d = DockState::new(vec![Tab::View2D, Tab::View3D, Tab::Hydrology]);
     let s = d.main_surface_mut();
     let [center, _left] =
         s.split_left(NodeIndex::root(), 0.18, vec![Tab::ProjectTree, Tab::Layers]);

@@ -1,0 +1,19 @@
+[package]
+name = "hs-hydrology"
+description = "Lluvia de diseño (IDF, bloques alternos, hietogramas) e infiltración."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+
+[dev-dependencies]
+hs-network.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

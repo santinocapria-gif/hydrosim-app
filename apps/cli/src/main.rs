@@ -98,6 +98,12 @@ fn main() -> Result<()> {
                     v.crs_label
                 );
             }
+            println!(
+                "Hidrología:  {} materiales, {} tormentas, {} subcuencas",
+                p.materials.len(),
+                p.storms.len(),
+                p.subcatchments.len()
+            );
             if o.unclean_shutdown {
                 println!("ADVERTENCIA: la última sesión no se cerró correctamente.");
             }

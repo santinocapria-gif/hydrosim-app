@@ -1,5 +1,26 @@
 # Changelog
 
+## [Sin publicar] — Fase 3: Hidrología
+### Agregado
+- `hs-hydrology`: tormentas por bloques alternos (IDF por fórmula o tabla, sin extrapolar), uniformes y desde archivo (intensidad, incremental o acumulada; coma decimal).
+- Infiltración constante, Horton, Green-Ampt y Número de Curva, contrastada con SWMM 5.2.4 (27 comparaciones, diferencia ≤ 0,02 %).
+- Lluvia neta por material y subcuenca con balance de volumen. Es un balance vertical sin tránsito: no da caudales ni hidrogramas.
+- Tablas de referencia citadas para completar materiales: suelos (Rawls 1983), Manning superficial (McCuen 1996), almacenamiento en depresiones (ASCE 1992).
+- `hs-terrain::hydro`: depresiones cerradas (priority-flood), direcciones D8, acumulación, cuencas por tramo de cauce y sus polígonos.
+- Esquema de proyecto v4 (tablas `material`, `storm`, `subcatchment`), migración con backup previo.
+- Escritorio: panel Hidrología (materiales, tormentas con hietograma, análisis del terreno, subcuencas manuales y automáticas, lluvia neta) y superposición en la vista 2D, rotulada "Análisis topográfico, no hidráulico".
+- CLI: `info` cuenta materiales, tormentas y subcuencas.
+
+### Corregido
+- El área de un polígono seleccionado no descontaba los huecos y perdía precisión con coordenadas grandes.
+- Advertencias con un símbolo que la fuente no tiene.
+
+### Limitaciones conocidas
+- D∞ no está implementado (previsto en ARCHITECTURE §5.1).
+- La cobertura de cada subcuenca se carga a mano: no se deduce de los polígonos.
+- El área de una subcuenca es una copia; no sigue cambios del polígono.
+- Los cambios de hidrología no entran en deshacer/rehacer.
+
 ## [Sin publicar] — Fase 2: Terreno y geometría
 ### Agregado
 - `hs-gis`: GDAL 3.12.1 + PROJ 9.6.2 compilados desde fuente y enlazados estáticamente.
