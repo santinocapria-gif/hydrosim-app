@@ -174,7 +174,7 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     for (b, n) in m.boundaries.iter().zip(&report.faces) {
         if *n == 0 {
             return Err(HsError::InvalidInput(format!(
-                "el borde '{}' no toca el contorno del dominio: acercá la línea a menos de una celda o encerrá el tramo con un polígono",
+                "el borde '{}' no toca el contorno del dominio (o ese tramo ya es de otro borde): acercá la línea a menos de una celda o encerrá el tramo con un polígono",
                 b.name
             )));
         }

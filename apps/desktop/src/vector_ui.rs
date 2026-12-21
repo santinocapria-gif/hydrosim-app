@@ -1034,11 +1034,13 @@ fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
     let view = xf.world_rect();
     let visible =
         |b: [f64; 4]| b[2] >= view[0] && b[0] <= view[2] && b[3] >= view[1] && b[1] <= view[3];
+    let over_map = crate::surface_ui::map_visible(app);
     let v = &app.vector;
     for l in layers(app).iter().filter(|l| !v.hidden.contains(&l.id)) {
         let active = v.active == Some(l.id);
-        // Relleno (un solo mesh por capa).
-        if let Some(tris) = v.fill.tris.get(&l.id) {
+        // Relleno (un solo mesh por capa). Sobre un mapa de resultados
+        // alteraría los colores de la escala: quedan sólo los contornos.
+        if let Some(tris) = v.fill.tris.get(&l.id).filter(|_| !over_map) {
             let mut mesh = egui::Mesh::default();
             for (t, c) in tris {
                 let b = [

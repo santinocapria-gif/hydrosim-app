@@ -112,6 +112,8 @@ pub struct Solver {
     /// Lámina retenida en depresiones (m).
     retained: Vec<f64>,
     infiltration: Vec<InfiltrationState>,
+    /// Velocidad de cada celda al empezar la etapa.
+    vel: Vec<(f64, f64)>,
     rx: Vec<Faces>,
     ry: Vec<Faces>,
     fx: Vec<Flux>,
@@ -134,14 +136,10 @@ fn rows_per_task(nx: usize) -> usize {
     (4096 / nx).max(1)
 }
 
+/// Sin saltos: el signo cambia de celda a celda y la predicción fallaría.
 fn minmod(a: f64, b: f64) -> f64 {
-    if a * b <= 0.0 {
-        0.0
-    } else if a.abs() < b.abs() {
-        a
-    } else {
-        b
-    }
+    let m = a.abs().min(b.abs()).copysign(a);
+    if a * b > 0.0 { m } else { 0.0 }
 }
 
 impl Solver {
@@ -212,6 +210,7 @@ impl Solver {
             edge_volumes: vec![Default::default(); boundaries.len()],
             fx: vec![Flux::default(); (g.nx + 1) * g.ny],
             fy: vec![Flux::default(); g.nx * (g.ny + 1)],
+            vel: vec![(0.0, 0.0); n],
             rx: vec![Faces::default(); n],
             ry: vec![Faces::default(); n],
             u: vec![Cell::default(); n],
@@ -281,7 +280,7 @@ impl Solver {
 
     pub fn speed(&self, c: usize) -> f64 {
         let (u, v) = self.uv(c);
-        u.hypot(v)
+        norm(u, v)
     }
 
     pub fn extremes(&self) -> &Extremes {
@@ -367,7 +366,7 @@ impl Solver {
                         best.0 = s;
                         best.1 = j * nx + i;
                     }
-                    best.2 = best.2.max(a.hypot(b) / c);
+                    best.2 = best.2.max(norm(a, b) / c);
                 }
                 best
             })
@@ -472,7 +471,13 @@ impl Solver {
     }
 
     fn reconstruct(&mut self) {
-        let (g, u, p) = (&self.g, &self.u, &self.p);
+        let h_dry = self.p.h_dry;
+        self.vel
+            .par_iter_mut()
+            .zip(&self.u)
+            .with_min_len(4096)
+            .for_each(|(v, u)| *v = velocity(u, h_dry));
+        let (g, u, p, vel) = (&self.g, &self.u, &self.p, &self.vel);
         let nx = g.nx;
         let rows = rows_per_task(nx);
         let second = p.order == Order::Second;
@@ -483,7 +488,7 @@ impl Solver {
             .with_min_len(rows)
             .for_each(|(j, (rx, ry))| {
                 let state = |c: usize, x_axis: bool| {
-                    let (a, b) = velocity(&u[c], p.h_dry);
+                    let (a, b) = vel[c];
                     State {
                         h: u[c].h,
                         z: g.z[c],
@@ -806,7 +811,7 @@ impl Solver {
                     let qy = u.qy
                         - k * ((s.normal_left - n.normal_right + sy)
                             + (e.tangential - w.tangential));
-                    let r = friction(h, qx.hypot(qy), g.manning[c], dt);
+                    let r = friction(h, norm(qx, qy), g.manning[c], dt);
                     *u = Cell {
                         h,
                         qx: qx * r,
@@ -908,7 +913,7 @@ impl Solver {
                     d[i] = d[i].max(q.h + retained[c]);
                     if q.h >= h_dry {
                         let (x, y) = velocity(q, h_dry);
-                        let v = x.hypot(y);
+                        let v = norm(x, y);
                         s[i] = s[i].max(v);
                         ds[i] = ds[i].max(q.h * v);
                         if a[i].is_nan() {
@@ -926,6 +931,11 @@ fn velocity(u: &Cell, h_dry: f64) -> (f64, f64) {
     } else {
         (u.qx / u.h, u.qy / u.h)
     }
+}
+
+/// Módulo; `hypot` cuida desbordes que acá no pueden darse y cuesta el triple.
+fn norm(a: f64, b: f64) -> f64 {
+    (a * a + b * b).sqrt()
 }
 
 fn critical_q(h: f64) -> f64 {

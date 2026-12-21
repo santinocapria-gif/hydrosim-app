@@ -16,7 +16,7 @@ use hs_model::Project;
 use hs_model::surface::{
     BoundaryCondition, BoundaryLine, FeatureRef, MaterialZone, SurfaceModel, TimeSeries,
 };
-use hs_model::vector::{FeatureClass, Geometry};
+use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_render::colormap::{WATER, sample};
 use hs_simulation::results::new_run_dir;
 use hs_simulation::{Field, Job, Prepared, Progress, Run, list_runs, prepare};
@@ -138,7 +138,7 @@ impl Default for SurfaceUi {
             run: None,
             runs: None,
             shown: 0,
-            kind: Kind::Depth,
+            kind: Kind::MaxDepth,
             frame: 0,
             show_map: true,
             min_depth: 0.01,
@@ -432,7 +432,7 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 building_layers: p
                     .vectors
                     .iter()
-                    .filter(|v| v.count(FeatureClass::Building) > 0)
+                    .filter(|v| polygons(v, FeatureClass::Building) > 0)
                     .map(|v| v.id)
                     .collect(),
                 default_material: p.materials[0].id,
@@ -566,7 +566,7 @@ fn editor(
             ui.vertical(|ui| {
                 let mut any = false;
                 for v in &p.vectors {
-                    let n = v.count(FeatureClass::Building);
+                    let n = polygons(v, FeatureClass::Building);
                     if n == 0 && !m.building_layers.contains(&v.id) {
                         continue;
                     }
@@ -664,16 +664,19 @@ fn editor(
     remove
 }
 
+fn polygons(l: &VectorLayer, class: FeatureClass) -> usize {
+    l.features
+        .iter()
+        .filter(|f| f.class == class && matches!(f.geometry, Geometry::Polygon { .. }))
+        .count()
+}
+
 fn zones(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
     // Capa y clase, sólo combinaciones que tienen polígonos.
     let mut sources = Vec::new();
     for v in &p.vectors {
         for class in FeatureClass::ALL {
-            let n = v
-                .features
-                .iter()
-                .filter(|f| f.class == class && matches!(f.geometry, Geometry::Polygon { .. }))
-                .count();
+            let n = polygons(v, class);
             if n > 0 && class != FeatureClass::Building {
                 sources.push((
                     (v.id, class),
@@ -1224,17 +1227,11 @@ pub(crate) fn paint_overlay(
             (m.key.clone(), s.min_depth, tex)
         });
         let (x0, y0, x1, y1) = m.value.bounds();
-        let (kind, top) = (m.key.1, m.top);
-        let time = kind.is_frame().then(|| {
-            let run = &s.runs.as_ref().expect("visible")[s.shown];
-            run.summary.times[m.key.2]
-        });
         if fresh.is_some() {
             s.tex = fresh;
         }
         if let Some((_, _, tex)) = &s.tex {
             image(painter, xf, tex, [x0, y0, x1, y1]);
-            legend(painter, xf.rect, kind, top, time);
         }
     }
     if s.show_mesh
@@ -1265,7 +1262,20 @@ fn map_image(m: &Map, min_depth: f64) -> ColorImage {
     ColorImage::new([w, h], px)
 }
 
-fn legend(painter: &egui::Painter, view: egui::Rect, kind: Kind, top: f64, time: Option<f64>) {
+pub(crate) fn map_visible(app: &AppState) -> bool {
+    visible_map(&app.surface).is_some()
+}
+
+/// Escala del mapa mostrado, por encima de la geometría.
+pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::Rect) {
+    let s = &app.surface;
+    let Some(m) = visible_map(s) else { return };
+    let (kind, top) = (m.key.1, m.top);
+    let time = s
+        .runs
+        .as_ref()
+        .and_then(|r| r[s.shown].summary.times.get(m.key.2))
+        .filter(|_| kind.is_frame());
     let (name, unit, f) = kind.label();
     let title = match time {
         Some(t) => format!("{name} [{unit}] · {:.1} min", t / MIN),

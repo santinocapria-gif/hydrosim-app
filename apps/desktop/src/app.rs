@@ -502,6 +502,7 @@ impl AppState {
                 egui::Window::new("Nuevo proyecto")
                     .collapsible(false)
                     .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Nombre");
@@ -537,7 +538,7 @@ impl AppState {
             }
             Modal::Recovery => {
                 let mut choice = None;
-                egui::Window::new("Recuperación").collapsible(false).resizable(false).show(ctx, |ui| {
+                egui::Window::new("Recuperación").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                     ui.label("Hay un autoguardado más reciente que el último guardado.");
                     ui.label("¿Recuperar esos cambios? (El archivo guardado no se modifica hasta que guardes.)");
                     ui.horizontal(|ui| {
@@ -578,6 +579,7 @@ impl AppState {
                 })
                 .collapsible(false)
                 .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     if dirty {
                         ui.label("El proyecto tiene cambios sin guardar.");

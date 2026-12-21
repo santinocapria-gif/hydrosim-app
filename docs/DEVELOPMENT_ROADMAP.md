@@ -36,6 +36,8 @@ Complejidad relativa: S (días) · M (1–2 semanas) · L (3–6 semanas) · XL 
 | 8 Postproceso | Hidrogramas, perfiles, comparación de escenarios, CSV, PDF, MP4 | L | Informe PDF reproducible de un escenario |
 | 9 Optimización | GPU wgpu, bloques refinados, memoria, mallas grandes | XL | Benchmarks reproducibles; GPU activado sólo si cumple ADR-008 |
 
+Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cumplidos. **Falta para cerrarla**: EA tests 1–8 (requieren sus datos) y el solver inercial local.
+
 Nota: la Fase 7 no es la primera validación; cada fase valida su propio incremento. Fase 7 consolida y compara contra motores externos.
 
 ## MVP (fin de Fase 6 recortada)
