@@ -239,18 +239,18 @@ fn spawn(app: &mut AppState, f: impl FnOnce() -> Job + Send + 'static) {
     app.hydro.jobs.push(rx);
 }
 
-fn dirty(app: &mut AppState) {
+pub(crate) fn dirty(app: &mut AppState) {
     if let Some(o) = app.open.as_mut() {
         o.dirty = true;
     }
 }
 
-fn muted(s: impl Into<String>) -> RichText {
+pub(crate) fn muted(s: impl Into<String>) -> RichText {
     RichText::new(s).color(theme::MUTED)
 }
 
 /// Campo numérico que edita un valor SI mostrándolo en otra unidad.
-fn unit_drag(
+pub(crate) fn unit_drag(
     ui: &mut egui::Ui,
     v: &mut f64,
     unit: f64,
@@ -793,7 +793,7 @@ fn build_storm(f: &StormForm) -> Result<Option<(Hyetograph, String)>, String> {
 }
 
 /// Paso "redondo" (1, 2 o 5 ×10ⁿ) para unas `n` divisiones.
-fn nice_step(max: f64, n: f64) -> f64 {
+pub(crate) fn nice_step(max: f64, n: f64) -> f64 {
     let raw = max / n;
     let mag = 10f64.powf(raw.log10().floor());
     [1.0, 2.0, 5.0, 10.0]
@@ -919,7 +919,7 @@ fn cover_picker(app: &mut AppState, ui: &mut egui::Ui) -> Option<Uuid> {
     Some(id)
 }
 
-fn material_combo(
+pub(crate) fn material_combo(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     ms: &[Material],

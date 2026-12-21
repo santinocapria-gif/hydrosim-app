@@ -862,6 +862,7 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
         scale: app.terrain.view2d.scale,
     };
     crate::hydro_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
+    crate::surface_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
     let consumed = crate::vector_ui::interact_and_paint(app, ui, &resp, &painter, &xf);
     let v = &mut app.terrain.view2d;
     let pan = resp.dragged_by(egui::PointerButton::Middle)
@@ -914,7 +915,10 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
             .and_then(|(_, r)| r.sample_bilinear(x, y))
             .map(|z| format!("{z:.3} m"))
             .unwrap_or("sin dato".into());
-        let txt = format!("X {x:.3}   Y {y:.3}   Z {z}");
+        let mut txt = format!("X {x:.3}   Y {y:.3}   Z {z}");
+        if let Some(v) = crate::surface_ui::value_at(app, [x, y]) {
+            txt = format!("{v}   {txt}");
+        }
         let pos = egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0);
         let galley =
             painter.layout_no_wrap(txt, egui::FontId::monospace(12.0), Color32::from_gray(235));

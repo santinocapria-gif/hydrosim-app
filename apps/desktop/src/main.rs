@@ -9,6 +9,7 @@
 
 mod app;
 mod hydro_ui;
+mod surface_ui;
 mod terrain_ui;
 mod theme;
 mod vector_ui;

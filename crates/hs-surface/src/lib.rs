@@ -14,5 +14,5 @@
 mod flux;
 mod solver;
 
-pub use hs_model::surface::TimeSeries;
-pub use solver::{Boundary, Diagnostics, Extremes, G, Order, Params, Solver, SurfaceMaterial};
+pub use hs_model::surface::{BoundaryCondition as Boundary, TimeSeries};
+pub use solver::{Diagnostics, Extremes, G, Order, Params, Solver, SurfaceMaterial};

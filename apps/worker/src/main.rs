@@ -1,12 +1,11 @@
 //! `hydrosim-worker`: ejecuta simulaciones en un proceso separado de la GUI.
 //!
-//! Protocolo v0 (Fase 1): un mensaje JSON por línea en stdout
-//! (ver [`WorkerMessage`]). La GUI lee stdout; los logs van a stderr.
-//! En fases siguientes el protocolo se extiende al orquestador `hs-simulation`.
+//! Un mensaje JSON por línea en stdout (ver [`WorkerMessage`]). La GUI lee
+//! stdout; los logs van a stderr.
 
 use clap::{Parser, Subcommand};
 use hs_network::{ObjectKind, SwmmEngine};
-use serde::Serialize;
+use hs_simulation::protocol::WorkerMessage;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -27,29 +26,12 @@ enum Job {
         #[arg(long)]
         out_dir: PathBuf,
     },
-}
-
-/// Mensajes del worker hacia la GUI.
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum WorkerMessage {
-    Started {
-        engine_version: i32,
-        nodes: usize,
-        links: usize,
-    },
-    Progress {
-        elapsed_s: f64,
-    },
-    Finished {
-        steps: u64,
-        elapsed_s: f64,
-        runoff_continuity_pct: f32,
-        routing_continuity_pct: f32,
-        report: PathBuf,
-    },
-    Failed {
-        error: String,
+    /// Corre un modelo de superficie 2D. Recibe por stdin el JSON de
+    /// `hs_simulation::Job`.
+    Surface {
+        /// Carpeta nueva para los resultados.
+        #[arg(long)]
+        out_dir: PathBuf,
     },
 }
 
@@ -97,10 +79,30 @@ fn run_swmm(inp: PathBuf, out_dir: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+fn run_surface(out_dir: PathBuf) -> Result<(), String> {
+    let job = serde_json::from_reader(std::io::stdin().lock())
+        .map_err(|e| format!("trabajo ilegible: {e}"))?;
+    hs_simulation::run(
+        &job,
+        &out_dir,
+        |active_cells, warnings| {
+            send(&WorkerMessage::SurfaceStarted {
+                active_cells,
+                warnings: warnings.to_vec(),
+            })
+        },
+        |p| send(&WorkerMessage::SurfaceProgress(p)),
+    )
+    .map_err(|e| e.to_string())?;
+    send(&WorkerMessage::SurfaceFinished { dir: out_dir });
+    Ok(())
+}
+
 fn main() {
     let args = Args::parse();
     let result = match args.job {
         Job::Swmm { inp, out_dir } => run_swmm(inp, out_dir),
+        Job::Surface { out_dir } => run_surface(out_dir),
     };
     if let Err(error) = result {
         send(&WorkerMessage::Failed { error });

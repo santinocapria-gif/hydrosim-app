@@ -82,6 +82,11 @@ impl Crs {
         Ok(sr)
     }
 
+    /// ¿Es el mismo sistema, aunque esté escrito distinto?
+    pub fn same_as(&self, other: &Self) -> HsResult<bool> {
+        Ok(self.wkt == other.wkt || self.spatial_ref()? == other.spatial_ref()?)
+    }
+
     /// Etiqueta corta para la interfaz.
     pub fn label(&self) -> String {
         match self.epsg {

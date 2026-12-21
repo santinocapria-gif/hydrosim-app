@@ -9,6 +9,17 @@ pub const HYPSOMETRIC: [(f32, [f32; 3]); 5] = [
     (1.00, [0.88, 0.86, 0.83]),
 ];
 
+/// Secuencial azul de un solo tono, de claro a oscuro, para magnitudes del agua.
+pub const WATER: [(f32, [f32; 3]); 7] = [
+    (0.0, [0.800, 0.890, 0.992]),
+    (0.167, [0.616, 0.784, 0.969]),
+    (0.333, [0.416, 0.671, 0.945]),
+    (0.5, [0.200, 0.549, 0.929]),
+    (0.667, [0.137, 0.439, 0.804]),
+    (0.833, [0.090, 0.341, 0.675]),
+    (1.0, [0.055, 0.239, 0.494]),
+];
+
 pub fn sample(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
     let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
     for w in stops.windows(2) {

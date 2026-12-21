@@ -7,6 +7,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use hs_cad::{CadDrawing, ImportOptions};
 use hs_gis::Crs;
+use hs_model::surface::FeatureRef;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_vector::algo::{
     closest_on_segment, dist, length, point_in_ring, polygon_area, signed_area, triangulate_ring,
@@ -245,6 +246,29 @@ pub(crate) struct SelectedPolygons {
     pub(crate) crs_wkt: String,
     /// Id del elemento y área neta en unidades² del CRS.
     pub(crate) items: Vec<(u64, f64)>,
+}
+
+/// Elementos seleccionados de la capa activa y si son polígonos.
+pub(crate) fn selected_refs(app: &AppState) -> Vec<(FeatureRef, bool)> {
+    let Some(l) = layers(app).iter().find(|l| app.vector.active == Some(l.id)) else {
+        return Vec::new();
+    };
+    app.vector
+        .selection
+        .iter()
+        .filter_map(|id| {
+            let f = l.feature(*id)?;
+            let r = FeatureRef {
+                layer: l.id,
+                feature: *id,
+            };
+            match f.geometry {
+                Geometry::Point(_) => None,
+                Geometry::LineString(_) => Some((r, false)),
+                Geometry::Polygon { .. } => Some((r, true)),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn selected_polygons(app: &AppState) -> SelectedPolygons {

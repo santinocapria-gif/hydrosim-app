@@ -1,13 +1,12 @@
 //! Estado y layout principal de la aplicación.
 
 use crate::theme;
-use crate::worker::{self, WorkerMessage};
+use crate::worker::{self, Worker, WorkerMessage};
 use eframe::egui::{self, RichText};
 use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use hs_model::{Project, Scenario};
 use hs_project::{PACKAGE_EXT, ProjectStore};
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// Intervalo de autoguardado cuando hay cambios sin guardar.
@@ -20,6 +19,7 @@ enum Tab {
     View2D,
     View3D,
     Hydrology,
+    Surface,
     Properties,
     Simulation,
     Results,
@@ -35,6 +35,7 @@ impl Tab {
             Tab::View2D => "Vista 2D",
             Tab::View3D => "Vista 3D",
             Tab::Hydrology => "Hidrología",
+            Tab::Surface => "Superficie 2D",
             Tab::Properties => "Propiedades",
             Tab::Simulation => "Simulación",
             Tab::Results => "Resultados",
@@ -83,7 +84,7 @@ enum AfterDiscard {
 
 #[derive(Default)]
 struct SwmmRun {
-    rx: Option<Receiver<WorkerMessage>>,
+    rx: Option<Worker>,
     inp: Option<PathBuf>,
     started: Option<(i32, usize, usize)>,
     progress_s: f64,
@@ -103,6 +104,7 @@ pub(crate) struct AppState {
     pub(crate) terrain: crate::terrain_ui::TerrainUi,
     pub(crate) vector: crate::vector_ui::VectorUi,
     pub(crate) hydro: crate::hydro_ui::HydroUi,
+    pub(crate) surface: crate::surface_ui::SurfaceUi,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -130,6 +132,7 @@ impl AppState {
             terrain: crate::terrain_ui::TerrainUi::default(),
             vector: crate::vector_ui::VectorUi::default(),
             hydro: crate::hydro_ui::HydroUi::default(),
+            surface: crate::surface_ui::SurfaceUi::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -158,7 +161,7 @@ impl AppState {
     // ---------- acciones de proyecto ----------
 
     fn request(&mut self, action: AfterDiscard) {
-        if self.is_dirty() {
+        if self.is_dirty() || crate::surface_ui::running(self) {
             self.modal = Modal::ConfirmDiscard { then: action };
         } else {
             self.perform(action);
@@ -249,6 +252,7 @@ impl AppState {
         self.terrain.active = project.terrains.first().map(|t| t.id);
         self.vector = crate::vector_ui::VectorUi::default();
         self.hydro = crate::hydro_ui::HydroUi::default();
+        self.surface = crate::surface_ui::SurfaceUi::default();
         self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
             store,
@@ -293,6 +297,7 @@ impl AppState {
         self.terrain = crate::terrain_ui::TerrainUi::default();
         self.vector = crate::vector_ui::VectorUi::default();
         self.hydro = crate::hydro_ui::HydroUi::default();
+        self.surface = crate::surface_ui::SurfaceUi::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             match o.store.close() {
@@ -344,8 +349,8 @@ impl AppState {
 
     fn poll_worker(&mut self) {
         let mut msgs = Vec::new();
-        if let Some(rx) = &self.swmm.rx {
-            while let Ok(m) = rx.try_recv() {
+        if let Some(w) = &self.swmm.rx {
+            while let Ok(m) = w.rx.try_recv() {
                 msgs.push(m);
             }
         }
@@ -377,6 +382,8 @@ impl AppState {
                     self.swmm.result = Some(m.clone());
                     self.swmm.rx = None;
                 }
+                // Mensajes de la corrida 2D: los atiende `surface_ui`.
+                _ => {}
             }
         }
     }
@@ -472,6 +479,10 @@ impl AppState {
                     ui.spinner();
                     ui.label(b);
                 }
+                if let Some(t) = crate::surface_ui::status(self) {
+                    ui.separator();
+                    ui.label(t);
+                }
                 if self.swmm.rx.is_some() {
                     ui.separator();
                     ui.label(format!("SWMM t = {:.0} s", self.swmm.progress_s));
@@ -482,6 +493,7 @@ impl AppState {
 
     fn modals(&mut self, ctx: &egui::Context) {
         let mut next: Option<Modal> = None;
+        let (dirty, running) = (self.is_dirty(), crate::surface_ui::running(self));
         match &mut self.modal {
             Modal::None => {}
             Modal::NewProject { name } => {
@@ -559,23 +571,37 @@ impl AppState {
             Modal::ConfirmDiscard { then } => {
                 let then = *then;
                 let mut choice = None;
-                egui::Window::new("Cambios sin guardar")
-                    .collapsible(false)
-                    .resizable(false)
-                    .show(ctx, |ui| {
+                egui::Window::new(if dirty {
+                    "Cambios sin guardar"
+                } else {
+                    "Simulación en curso"
+                })
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    if dirty {
                         ui.label("El proyecto tiene cambios sin guardar.");
-                        ui.horizontal(|ui| {
-                            if ui.button("Guardar").clicked() {
-                                choice = Some(0);
-                            }
-                            if ui.button("Descartar cambios").clicked() {
-                                choice = Some(1);
-                            }
-                            if ui.button("Cancelar").clicked() {
-                                choice = Some(2);
-                            }
-                        });
+                    }
+                    if running {
+                        ui.label("Hay una simulación 2D en curso: se va a cancelar.");
+                    }
+                    ui.horizontal(|ui| {
+                        if dirty && ui.button("Guardar").clicked() {
+                            choice = Some(0);
+                        }
+                        let go = if dirty {
+                            "Descartar cambios"
+                        } else {
+                            "Cancelar simulación y seguir"
+                        };
+                        if ui.button(go).clicked() {
+                            choice = Some(1);
+                        }
+                        if ui.button("Volver").clicked() {
+                            choice = Some(2);
+                        }
                     });
+                });
                 if let Some(c) = choice {
                     self.modal = Modal::None;
                     match c {
@@ -615,9 +641,11 @@ impl eframe::App for HydrosimApp {
         crate::terrain_ui::poll(st);
         crate::vector_ui::poll(st);
         crate::hydro_ui::poll(st);
+        crate::surface_ui::poll(st, &ctx);
         if crate::terrain_ui::busy_label(st).is_some()
             || st.vector.busy
             || crate::hydro_ui::busy(st)
+            || crate::surface_ui::busy(st)
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -646,7 +674,7 @@ impl eframe::App for HydrosimApp {
 
         // Cierre de ventana: no perder cambios.
         if ctx.input(|i| i.viewport().close_requested()) && !st.allow_exit {
-            if st.is_dirty() {
+            if st.is_dirty() || crate::surface_ui::running(st) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 st.modal = Modal::ConfirmDiscard {
                     then: AfterDiscard::Exit,
@@ -724,8 +752,9 @@ impl TabViewer for Viewer<'_> {
             Tab::View2D => crate::terrain_ui::view2d(app, ui),
             Tab::View3D => crate::terrain_ui::view3d(app, ui, self.render_state),
             Tab::Hydrology => crate::hydro_ui::panel(app, ui),
+            Tab::Surface => crate::surface_ui::panel(app, ui),
             Tab::Layers => crate::terrain_ui::layers_panel(app, ui),
-            Tab::Results => future(ui, "Resultados", "Fase 4 / Fase 8"),
+            Tab::Results => crate::surface_ui::results(app, ui),
             Tab::Timeline => future(ui, "Línea de tiempo", "Fase 6"),
         }
     }
@@ -793,9 +822,12 @@ fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {
                 "Subcuencas",
                 p.subcatchments.iter().map(|s| &s.name).collect(),
             );
-            for (name, phase) in [("Red de drenaje", "Fase 5"), ("Mallas", "Fase 4")] {
-                ui.label(RichText::new(format!("{name} — {phase}")).color(theme::MUTED));
-            }
+            names(
+                ui,
+                "Modelos 2D",
+                p.surface_models.iter().map(|s| &s.name).collect(),
+            );
+            ui.label(RichText::new("Red de drenaje — Fase 5").color(theme::MUTED));
         });
 }
 
@@ -970,7 +1002,7 @@ fn activity(app: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn default_layout() -> DockState<Tab> {
-    let mut d = DockState::new(vec![Tab::View2D, Tab::View3D, Tab::Hydrology]);
+    let mut d = DockState::new(vec![Tab::View2D, Tab::View3D, Tab::Hydrology, Tab::Surface]);
     let s = d.main_surface_mut();
     let [center, _left] =
         s.split_left(NodeIndex::root(), 0.18, vec![Tab::ProjectTree, Tab::Layers]);

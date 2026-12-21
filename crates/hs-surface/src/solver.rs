@@ -5,7 +5,7 @@ use hs_core::{HsError, HsResult, MassLedger, MassTerm, NeumaierSum};
 use hs_hydrology::infiltration::InfiltrationState;
 use hs_mesh::{Grid, Side};
 use hs_model::hydrology::{Hyetograph, InfiltrationModel};
-use hs_model::surface::TimeSeries;
+use hs_model::surface::BoundaryCondition as Boundary;
 use rayon::prelude::*;
 
 /// Aceleración de la gravedad (m/s²).
@@ -42,19 +42,6 @@ impl Default for Params {
     }
 }
 
-/// Condición de borde.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Boundary {
-    /// Descarga libre (régimen crítico en el borde).
-    FreeFall,
-    /// Salida con tirante normal para la pendiente dada.
-    NormalDepth { slope: f64 },
-    /// Caudal entrante total (m³/s).
-    Discharge(TimeSeries),
-    /// Nivel de agua impuesto (cota, m).
-    Stage(TimeSeries),
-}
-
 /// Lo que el solver necesita de un material (Manning va en la malla).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceMaterial {
@@ -68,6 +55,8 @@ pub struct SurfaceMaterial {
 pub struct Extremes {
     pub depth: Vec<f64>,
     pub speed: Vec<f64>,
+    /// Tirante por velocidad (m²/s), simultáneos.
+    pub depth_speed: Vec<f64>,
     /// Primer instante con agua en movimiento (s); NaN si nunca.
     pub arrival: Vec<f64>,
 }
@@ -130,6 +119,8 @@ pub struct Solver {
     /// Fracción de la salida que cada celda puede entregar.
     supply: Vec<f64>,
     ledger: MassLedger,
+    /// Volumen entrante y saliente por condición de borde (m³).
+    edge_volumes: Vec<[NeumaierSum; 2]>,
     extremes: Extremes,
     diag: Diagnostics,
 }
@@ -174,21 +165,7 @@ impl Solver {
             return bad("los pasos de tiempo deben ser positivos");
         }
         for b in &boundaries {
-            match b {
-                Boundary::FreeFall => {}
-                Boundary::NormalDepth { slope } => {
-                    if !positive(*slope) {
-                        return bad("la pendiente de salida debe ser positiva");
-                    }
-                }
-                Boundary::Discharge(s) => {
-                    s.validate()?;
-                    if s.points.iter().any(|p| p.1 < 0.0) {
-                        return bad("el caudal de entrada no puede ser negativo");
-                    }
-                }
-                Boundary::Stage(s) => s.validate()?,
-            }
+            b.validate()?;
         }
         for m in &materials {
             m.infiltration.validate()?;
@@ -232,6 +209,7 @@ impl Solver {
             *z = if *active { *z - datum } else { 0.0 };
         }
         Ok(Self {
+            edge_volumes: vec![Default::default(); boundaries.len()],
             fx: vec![Flux::default(); (g.nx + 1) * g.ny],
             fy: vec![Flux::default(); g.nx * (g.ny + 1)],
             rx: vec![Faces::default(); n],
@@ -243,6 +221,7 @@ impl Solver {
             extremes: Extremes {
                 depth: vec![0.0; n],
                 speed: vec![0.0; n],
+                depth_speed: vec![0.0; n],
                 arrival: vec![f64::NAN; n],
             },
             g,
@@ -278,6 +257,7 @@ impl Solver {
             }
         }
         self.ledger = MassLedger::new(self.storage());
+        self.edge_volumes.fill(Default::default());
     }
 
     pub fn time(&self) -> f64 {
@@ -314,6 +294,11 @@ impl Solver {
 
     pub fn ledger(&self) -> &MassLedger {
         &self.ledger
+    }
+
+    /// Volumen `[entrante, saliente]` acumulado en una condición de borde (m³).
+    pub fn boundary_volume(&self, boundary: usize) -> [f64; 2] {
+        self.edge_volumes[boundary].map(|s| s.value())
     }
 
     /// Volumen de agua sobre el terreno (m³).
@@ -356,7 +341,7 @@ impl Solver {
         if self.time - self.source_time >= self.p.source_dt * (1.0 - 1e-9) {
             self.apply_sources();
         }
-        self.track(dt);
+        self.track();
         dt
     }
 
@@ -761,21 +746,20 @@ impl Solver {
     }
 
     fn record_edges(&mut self, dt: f64) {
-        let (mut inflow, mut outflow) = (NeumaierSum::default(), NeumaierSum::default());
-        for f in self.edges.iter().flatten() {
-            let (at, x_axis, sign) = self.locate(f);
-            let m = sign * if x_axis { self.fx[at] } else { self.fy[at] }.mass;
-            if m > 0.0 {
-                outflow.add(m);
-            } else {
-                inflow.add(-m);
+        for b in 0..self.edges.len() {
+            let mut sums = [NeumaierSum::default(); 2];
+            for f in &self.edges[b] {
+                let (at, x_axis, sign) = self.locate(f);
+                let m = sign * if x_axis { self.fx[at] } else { self.fy[at] }.mass;
+                sums[usize::from(m > 0.0)].add(m.abs());
+            }
+            let terms = [MassTerm::BoundaryInflow, MassTerm::BoundaryOutflow];
+            for (k, term) in terms.into_iter().enumerate() {
+                let v = sums[k].value() * dt * self.g.dx;
+                self.edge_volumes[b][k].add(v);
+                self.ledger.record(term, v);
             }
         }
-        let k = dt * self.g.dx;
-        self.ledger
-            .record(MassTerm::BoundaryInflow, inflow.value() * k);
-        self.ledger
-            .record(MassTerm::BoundaryOutflow, outflow.value() * k);
     }
 
     fn update(&mut self, dt: f64, weight: f64) {
@@ -905,7 +889,7 @@ impl Solver {
             .record(MassTerm::Infiltration, lost.value() * area);
     }
 
-    fn track(&mut self, _dt: f64) {
+    fn track(&mut self) {
         let nx = self.g.nx;
         let rows = rows_per_task(nx);
         let (u, retained, h_dry, t) = (&self.u, &self.retained, self.p.h_dry, self.time);
@@ -913,17 +897,20 @@ impl Solver {
         e.depth
             .par_chunks_mut(nx)
             .zip(e.speed.par_chunks_mut(nx))
+            .zip(e.depth_speed.par_chunks_mut(nx))
             .zip(e.arrival.par_chunks_mut(nx))
             .enumerate()
             .with_min_len(rows)
-            .for_each(|(j, ((d, s), a))| {
+            .for_each(|(j, (((d, s), ds), a))| {
                 for i in 0..nx {
                     let c = j * nx + i;
                     let q = &u[c];
                     d[i] = d[i].max(q.h + retained[c]);
                     if q.h >= h_dry {
                         let (x, y) = velocity(q, h_dry);
-                        s[i] = s[i].max(x.hypot(y));
+                        let v = x.hypot(y);
+                        s[i] = s[i].max(v);
+                        ds[i] = ds[i].max(q.h * v);
                         if a[i].is_nan() {
                             a[i] = t;
                         }

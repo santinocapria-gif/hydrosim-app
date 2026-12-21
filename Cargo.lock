@@ -1356,6 +1356,9 @@ name = "hs-mesh"
 version = "0.1.0"
 dependencies = [
  "hs-core",
+ "hs-gis",
+ "hs-model",
+ "hs-vector",
 ]
 
 [[package]]
@@ -1404,6 +1407,24 @@ dependencies = [
  "pollster 0.4.0",
  "tracing",
  "wgpu",
+]
+
+[[package]]
+name = "hs-simulation"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hs-core",
+ "hs-gis",
+ "hs-mesh",
+ "hs-model",
+ "hs-surface",
+ "hs-terrain",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1462,6 +1483,7 @@ dependencies = [
  "hs-model",
  "hs-network",
  "hs-project",
+ "hs-simulation",
  "hs-terrain",
 ]
 
@@ -1477,13 +1499,14 @@ dependencies = [
  "hs-core",
  "hs-gis",
  "hs-hydrology",
+ "hs-mesh",
  "hs-model",
  "hs-project",
  "hs-render",
+ "hs-simulation",
  "hs-terrain",
  "hs-vector",
  "rfd",
- "serde",
  "serde_json",
  "tracing",
  "uuid",
@@ -1496,9 +1519,8 @@ dependencies = [
  "clap",
  "hs-core",
  "hs-network",
- "serde",
+ "hs-simulation",
  "serde_json",
- "tracing",
 ]
 
 [[package]]
