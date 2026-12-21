@@ -990,10 +990,10 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let last = sm.times.len() - 1;
             s.frame = s.frame.min(last);
-            if ui.button("◀").clicked() {
+            if ui.button("<").clicked() {
                 s.frame = s.frame.saturating_sub(1);
             }
-            if ui.button("▶").clicked() {
+            if ui.button(">").clicked() {
                 s.frame = (s.frame + 1).min(last);
             }
             ui.spacing_mut().slider_width = 320.0;
