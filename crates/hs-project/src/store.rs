@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use hs_core::{HsError, HsResult};
 use hs_model::{Project, ProjectInfo, Scenario};
 use rusqlite::{Connection, OpenFlags, params};
+use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -295,34 +296,24 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
         )
         .map_err(db)?;
     }
-    tx.execute("DELETE FROM terrain", []).map_err(db)?;
-    for (ord, t) in p.terrains.iter().enumerate() {
-        let json = serde_json::to_string(t).map_err(|e| HsError::InvalidInput(e.to_string()))?;
-        tx.execute(
-            "INSERT INTO terrain(id,ord,json) VALUES(?1,?2,?3)",
-            params![t.id.to_string(), ord as i64, json],
-        )
-        .map_err(db)?;
-    }
-    tx.execute("DELETE FROM vector_layer", []).map_err(db)?;
-    for (ord, v) in p.vectors.iter().enumerate() {
-        let json = serde_json::to_string(v).map_err(|e| HsError::InvalidInput(e.to_string()))?;
-        tx.execute(
-            "INSERT INTO vector_layer(id,ord,json) VALUES(?1,?2,?3)",
-            params![v.id.to_string(), ord as i64, json],
-        )
-        .map_err(db)?;
-    }
+    write_json(&tx, "terrain", &p.terrains, |t| t.id)?;
+    write_json(&tx, "vector_layer", &p.vectors, |v| v.id)?;
+    write_json(&tx, "material", &p.materials, |m| m.id)?;
+    write_json(&tx, "storm", &p.storms, |s| s.id)?;
+    write_json(&tx, "subcatchment", &p.subcatchments, |s| s.id)?;
     tx.execute(
         "INSERT INTO operation_log(time_utc,operation,detail) VALUES(?1,?2,?3)",
         params![
             Utc::now().to_rfc3339(),
             op,
             format!(
-                "{} escenarios, {} terrenos, {} capas vectoriales",
+                "{} escenarios, {} terrenos, {} capas vectoriales, {} materiales, {} tormentas, {} subcuencas",
                 p.scenarios.len(),
                 p.terrains.len(),
-                p.vectors.len()
+                p.vectors.len(),
+                p.materials.len(),
+                p.storms.len(),
+                p.subcatchments.len()
             )
         ],
     )
@@ -378,36 +369,45 @@ fn read_project(conn: &Connection) -> HsResult<Project> {
             description,
         });
     }
-    let mut st = conn
-        .prepare("SELECT json FROM terrain ORDER BY ord")
-        .map_err(db)?;
-    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
-    let mut terrains = Vec::new();
-    for row in rows {
-        let json = row.map_err(db)?;
-        terrains.push(
-            serde_json::from_str(&json)
-                .map_err(|e| HsError::CorruptProject(format!("terreno ilegible: {e}")))?,
-        );
-    }
-    let mut st = conn
-        .prepare("SELECT json FROM vector_layer ORDER BY ord")
-        .map_err(db)?;
-    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
-    let mut vectors = Vec::new();
-    for row in rows {
-        let json = row.map_err(db)?;
-        vectors.push(
-            serde_json::from_str(&json)
-                .map_err(|e| HsError::CorruptProject(format!("capa vectorial ilegible: {e}")))?,
-        );
-    }
     Ok(Project {
         info,
         scenarios,
-        terrains,
-        vectors,
+        terrains: read_json(conn, "terrain", "terreno")?,
+        vectors: read_json(conn, "vector_layer", "capa vectorial")?,
+        materials: read_json(conn, "material", "material")?,
+        storms: read_json(conn, "storm", "tormenta")?,
+        subcatchments: read_json(conn, "subcatchment", "subcuenca")?,
     })
+}
+
+/// Reemplaza el contenido de una tabla `(id, ord, json)`.
+fn write_json<T: Serialize>(
+    conn: &Connection,
+    table: &str,
+    items: &[T],
+    id: impl Fn(&T) -> Uuid,
+) -> HsResult<()> {
+    conn.execute(&format!("DELETE FROM {table}"), [])
+        .map_err(db)?;
+    let sql = format!("INSERT INTO {table}(id,ord,json) VALUES(?1,?2,?3)");
+    for (ord, t) in items.iter().enumerate() {
+        let json = serde_json::to_string(t).map_err(|e| HsError::InvalidInput(e.to_string()))?;
+        conn.execute(&sql, params![id(t).to_string(), ord as i64, json])
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
+fn read_json<T: DeserializeOwned>(conn: &Connection, table: &str, what: &str) -> HsResult<Vec<T>> {
+    let mut st = conn
+        .prepare(&format!("SELECT json FROM {table} ORDER BY ord"))
+        .map_err(db)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    rows.map(|row| {
+        serde_json::from_str(&row.map_err(db)?)
+            .map_err(|e| HsError::CorruptProject(format!("{what} ilegible: {e}")))
+    })
+    .collect()
 }
 
 fn parse_uuid(s: &str) -> HsResult<Uuid> {

@@ -207,6 +207,13 @@ pub struct Storm {
     pub description: String,
 }
 
+impl Storm {
+    pub fn validate(&self) -> HsResult<()> {
+        check(!self.name.trim().is_empty(), "tormenta sin nombre")?;
+        self.hyetograph.validate()
+    }
+}
+
 /// Fracción de una subcuenca cubierta por un material.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cover {
