@@ -427,13 +427,13 @@ pub(crate) fn modals(app: &mut AppState, ctx: &egui::Context) {
                     let c = crs.ui(ui);
                     ui.horizontal(|ui| {
                         ui.label("Celda del raster [m]");
-                        ui.add(egui::DragValue::new(cell).range(0.05..=100.0).speed(0.05));
+                        ui.add(crate::number::drag(cell).range(0.05..=100.0).speed(0.05));
                     });
                     ui.horizontal(|ui| {
                         ui.checkbox(use_max_edge, "No interpolar triángulos con arista mayor a");
                         ui.add_enabled(
                             *use_max_edge,
-                            egui::DragValue::new(max_edge)
+                            crate::number::drag(max_edge)
                                 .range(0.1..=10_000.0)
                                 .suffix(" m"),
                         );
@@ -488,7 +488,7 @@ pub(crate) fn modals(app: &mut AppState, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         ui.label("Celda de salida");
                         ui.add(
-                            egui::DragValue::new(cell)
+                            crate::number::drag(cell)
                                 .range(0.05..=1000.0)
                                 .speed(0.05)
                                 .suffix(" (unid. CRS)"),

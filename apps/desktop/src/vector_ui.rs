@@ -423,7 +423,7 @@ pub(crate) fn modals(app: &mut AppState, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label(format!("Unidades del dibujo: {units}. Escala a metros ×"));
                 ui.add(
-                    egui::DragValue::new(&mut m.scale)
+                    crate::number::drag(&mut m.scale)
                         .speed(0.001)
                         .range(1e-6..=1e6),
                 );
