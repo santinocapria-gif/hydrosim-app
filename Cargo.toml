@@ -14,6 +14,7 @@ members = [
     "crates/hs-hydrology",
     "crates/hs-mesh",
     "crates/hs-surface",
+    "crates/hs-gpu",
     "crates/hs-coupling",
     "crates/hs-simulation",
     "crates/hs-post",
@@ -45,6 +46,7 @@ hs-cad = { path = "crates/hs-cad" }
 hs-hydrology = { path = "crates/hs-hydrology" }
 hs-mesh = { path = "crates/hs-mesh" }
 hs-surface = { path = "crates/hs-surface" }
+hs-gpu = { path = "crates/hs-gpu" }
 hs-coupling = { path = "crates/hs-coupling" }
 hs-simulation = { path = "crates/hs-simulation" }
 hs-post = { path = "crates/hs-post" }

@@ -16,6 +16,6 @@ mod run;
 pub use frames::{Frames, RunScene, Snapshot, load_job, load_scene};
 /// Lectura y escritura de redes en el formato de SWMM.
 pub use hs_network::inp;
-pub use prepare::{Job, Prepared, PreparedNetwork, prepare};
+pub use prepare::{Job, Prepared, PreparedNetwork, Processor, prepare};
 pub use results::{Field, NetworkSummary, Run, Summary, list_runs};
 pub use run::{Progress, run};

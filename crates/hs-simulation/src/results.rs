@@ -146,6 +146,9 @@ pub struct Summary {
     pub duration_s: f64,
     #[serde(default)]
     pub equations: Equations,
+    /// Placa de video usada; vacío si se calculó en la CPU.
+    #[serde(default)]
+    pub device: Option<String>,
     /// Instantes guardados (s).
     pub times: Vec<f64>,
     pub steps: u64,

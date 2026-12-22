@@ -222,6 +222,8 @@ impl Report<'_> {
             ),
         ));
         out.push(row("Ecuaciones", s.equations.label()));
+        let device = s.device.as_deref().unwrap_or("CPU");
+        out.push(row("Calculado en", device));
         out.push(row("Duración simulada", duration(s.duration_s)));
         let perimeter = match &m.perimeter {
             Some(c) => condition(c),

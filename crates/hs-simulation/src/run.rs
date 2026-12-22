@@ -1,6 +1,6 @@
 //! Integración de un modelo y escritura de resultados.
 
-use crate::prepare::{Job, PreparedNetwork, prepare};
+use crate::prepare::{Job, PreparedNetwork, Processor, prepare};
 use crate::results::*;
 use hs_core::{HsError, HsResult, mass::MassTerm};
 use hs_coupling::{Coupled, Settings};
@@ -9,6 +9,7 @@ use hs_surface::{Equations, Params, Solver};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
+use std::time::Instant;
 
 /// Tope de instantes guardados por corrida.
 const MAX_FRAMES: f64 = 1000.0;
@@ -43,7 +44,7 @@ pub fn run(
     started: impl FnOnce(usize, &[String]),
     mut progress: impl FnMut(Progress),
 ) -> HsResult<Summary> {
-    let clock = std::time::Instant::now();
+    let clock = Instant::now();
     let m = job.surface_model()?;
     if m.duration_s / m.output_every_s > MAX_FRAMES {
         return Err(HsError::InvalidInput(format!(
@@ -56,8 +57,8 @@ pub fn run(
             out.display()
         )));
     }
-    let p = prepare(job)?;
-    let solver = Solver::new(
+    let mut p = prepare(job)?;
+    let mut solver = Solver::new(
         &p.grid,
         Params {
             equations: m.equations,
@@ -67,6 +68,14 @@ pub fn run(
         p.materials.clone(),
         p.rain.clone(),
     )?;
+    if job.processor == Processor::Gpu
+        && let Err(e) = hs_gpu::accelerate(&mut solver)
+    {
+        // El resultado es el mismo, sólo tarda más.
+        p.warnings
+            .push(format!("Se calculó en la CPU, sin la placa de video: {e}."));
+    }
+    let device = solver.device().map(str::to_string);
     std::fs::create_dir_all(out)?;
     let json = |e: serde_json::Error| HsError::InvalidInput(e.to_string());
     std::fs::write(
@@ -124,14 +133,7 @@ pub fn run(
             if t <= e.surface().time() {
                 continue;
             }
-            // Avisos frecuentes aunque el tramo sea lento.
-            let mut notice = std::time::Instant::now();
-            e.run_until(t, |x| {
-                if notice.elapsed().as_millis() >= 500 {
-                    notice = std::time::Instant::now();
-                    progress(x.within(m.duration_s, k));
-                }
-            })?;
+            e.run_until(t, |x| progress(x.within(m.duration_s, k)))?;
             if let (Engine::Coupled(c), Some(w)) = (&e, &mut network_series) {
                 w.row(t, c)?;
             }
@@ -194,6 +196,7 @@ pub fn run(
         blocked_cells: p.report.blocked,
         duration_s: m.duration_s,
         equations: m.equations,
+        device,
         times,
         steps: d.steps,
         dt_min: d.dt_min,
@@ -262,17 +265,29 @@ impl Engine {
         }
     }
 
+    /// Avisa cada medio segundo de reloj aunque el tramo sea lento.
     fn run_until(&mut self, t: f64, mut tick: impl FnMut(Progress)) -> HsResult<()> {
+        let mut last = Instant::now();
+        let mut due = || {
+            let due = last.elapsed().as_millis() >= 500;
+            if due {
+                last = Instant::now();
+            }
+            due
+        };
         match self {
-            Self::Surface(s) => {
-                while s.time() < t {
-                    s.step(t - s.time());
+            Self::Surface(s) => s.advance_to(t, |s| {
+                if due() {
+                    s.sync();
                     tick(Progress::of(s));
                 }
-                s.run_until(t);
-                Ok(())
-            }
-            Self::Coupled(c) => c.run_until(t, |c| tick(Progress::joint(c))),
+            }),
+            Self::Coupled(c) => c.run_until(t, |c| {
+                if due() {
+                    c.surface.sync();
+                    tick(Progress::joint(c));
+                }
+            }),
         }
     }
 }

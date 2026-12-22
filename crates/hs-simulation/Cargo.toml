@@ -13,6 +13,7 @@ hs-gis.workspace = true
 hs-terrain.workspace = true
 hs-mesh.workspace = true
 hs-surface.workspace = true
+hs-gpu.workspace = true
 hs-coupling.workspace = true
 hs-network.workspace = true
 serde.workspace = true

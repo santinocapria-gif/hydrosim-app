@@ -1,5 +1,6 @@
 //! Integración en el tiempo, fuentes y balance.
 
+use crate::accelerated::Accelerated;
 use crate::flux::{self, Flux, State};
 use crate::inertial;
 use hs_core::{HsError, HsResult, MassLedger, MassTerm, NeumaierSum};
@@ -117,12 +118,12 @@ pub struct Solver {
     rain: Option<Hyetograph>,
     /// Cota de referencia: se resta para no perder dígitos.
     pub(crate) datum: f64,
-    time: f64,
-    source_time: f64,
+    pub(crate) time: f64,
+    pub(crate) source_time: f64,
     pub(crate) u: Vec<Cell>,
     old: Vec<Cell>,
     /// Lámina retenida en depresiones (m).
-    retained: Vec<f64>,
+    pub(crate) retained: Vec<f64>,
     infiltration: Vec<InfiltrationState>,
     /// Velocidad de cada celda al empezar la etapa.
     vel: Vec<(f64, f64)>,
@@ -132,12 +133,13 @@ pub struct Solver {
     pub(crate) fy: Vec<Flux>,
     /// Fracción de la salida que cada celda puede entregar.
     supply: Vec<f64>,
-    ledger: MassLedger,
+    pub(crate) ledger: MassLedger,
     /// Volumen entrante y saliente por condición de borde (m³).
-    edge_volumes: Vec<[NeumaierSum; 2]>,
-    extremes: Extremes,
+    pub(crate) edge_volumes: Vec<[NeumaierSum; 2]>,
+    pub(crate) extremes: Extremes,
     pub(crate) diag: Diagnostics,
     pub(crate) previous: inertial::Previous,
+    pub(crate) accel: Option<Accelerated>,
 }
 
 fn bad<T>(m: impl Into<String>) -> HsResult<T> {
@@ -248,6 +250,7 @@ impl Solver {
             source_time: 0.0,
             infiltration,
             previous: Default::default(),
+            accel: None,
             ledger: MassLedger::new(0.0),
             diag: Diagnostics {
                 dt_min: f64::INFINITY,
@@ -272,6 +275,8 @@ impl Solver {
         }
         self.ledger = MassLedger::new(self.storage());
         self.edge_volumes.fill(Default::default());
+        self.track();
+        self.reload();
     }
 
     pub fn time(&self) -> f64 {
@@ -315,7 +320,7 @@ impl Solver {
         self.edge_volumes[boundary].map(|s| s.value())
     }
 
-    /// Volumen de agua sobre el terreno (m³).
+    /// Volumen de agua sobre el terreno (m³), a la última sincronización.
     pub fn storage(&self) -> f64 {
         let mut s = NeumaierSum::default();
         for (u, r) in self.u.iter().zip(&self.retained) {
@@ -341,9 +346,13 @@ impl Solver {
     pub fn exchange(&mut self, c: usize, volume_m3: f64) -> f64 {
         assert!(self.g.active[c] && volume_m3.is_finite());
         let area = self.g.cell_area();
+        self.refresh(c);
         let u = &mut self.u[c];
         let old = u.h;
         u.h = (old + volume_m3 / area).max(0.0);
+        if let Some(a) = &mut self.accel {
+            u.h = a.set_depth(c, u.h);
+        }
         if u.h < self.p.h_dry {
             u.qx = 0.0;
             u.qy = 0.0;
@@ -366,16 +375,39 @@ impl Solver {
         velocity(&self.u[c], self.p.h_dry)
     }
 
-    /// Avanza hasta `t` exactamente.
-    pub fn run_until(&mut self, t: f64) {
+    /// Avanza hasta `t` exactamente y sincroniza. `tick` se llama cada uno o
+    /// varios pasos; para leer algo más que el tiempo tiene que sincronizar.
+    pub fn advance_to(&mut self, t: f64, mut tick: impl FnMut(&mut Self)) -> HsResult<()> {
         while self.time < t {
-            self.step(t - self.time);
+            if self.accel.is_some() {
+                self.accelerated(t - self.time, false);
+                self.health()?;
+            } else {
+                self.step(t - self.time);
+            }
+            tick(self);
         }
         self.apply_sources();
+        self.sync();
+        self.health()
     }
 
-    /// Un paso de a lo sumo `limit` segundos. Devuelve el paso usado.
+    /// Avanza hasta `t` exactamente y sincroniza.
+    ///
+    /// # Panics
+    /// Si falla la placa de video; en la CPU, nunca.
+    pub fn run_until(&mut self, t: f64) {
+        if let Err(e) = self.advance_to(t, |_| ()) {
+            panic!("{e}");
+        }
+    }
+
+    /// Un paso de a lo sumo `limit` segundos. Devuelve el paso usado. Con placa
+    /// de video hay que mirar [`Solver::health`] después.
     pub fn step(&mut self, limit: f64) -> f64 {
+        if self.accel.is_some() {
+            return self.accelerated(limit, true);
+        }
         let mut dt = self.stable_dt();
         // Sin dejar un resto ínfimo para el paso siguiente.
         if dt >= limit {
@@ -389,11 +421,15 @@ impl Solver {
         } else {
             self.time + dt
         };
+        self.apply_due_sources();
+        self.track();
+        dt
+    }
+
+    pub(crate) fn apply_due_sources(&mut self) {
         if self.time - self.source_time >= self.p.source_dt * (1.0 - 1e-9) {
             self.apply_sources();
         }
-        self.track();
-        dt
     }
 
     fn stable_dt(&mut self) -> f64 {
@@ -472,7 +508,7 @@ impl Solver {
 
     /// Nivel con el que `q` entra en régimen crítico repartido por el borde:
     /// las celdas más bajas reciben más y las que quedan por encima, nada.
-    fn critical_level(&self, e: &[EdgeFace], q: f64) -> f64 {
+    pub(crate) fn critical_level(&self, e: &[EdgeFace], q: f64) -> f64 {
         let lo = e
             .iter()
             .map(|f| self.g.z[f.cell])
@@ -949,6 +985,7 @@ impl Solver {
         if rain == 0.0 && !active_loss {
             return;
         }
+        self.pull_depths();
         let (g, materials) = (&self.g, &self.materials);
         let nx = g.nx;
         let rows = rows_per_task(nx);
@@ -999,6 +1036,7 @@ impl Solver {
             .record(MassTerm::Precipitation, fell.value() * area);
         self.ledger
             .record(MassTerm::Infiltration, lost.value() * area);
+        self.push_depths();
     }
 
     fn track(&mut self) {
@@ -1067,14 +1105,15 @@ fn friction(h: f64, q: f64, manning: f64, dt: f64) -> f64 {
 /// diferencia disponible: sin ella la primera celda de una entrada queda de
 /// primer orden y el error de tirante crece al refinar (MacDonald).
 fn muscl(s: State, lo: Option<State>, hi: Option<State>, h_dry: f64) -> Faces {
-    // Terreno seco que asoma por encima del agua: su cota no es una superficie
-    // libre y usarla movería un lago en reposo.
-    let above = |n: &State| n.h < h_dry && n.z + n.h > s.z + s.h;
+    // Con un solo vecino nada limita la pendiente: si es terreno seco o una
+    // película, su cota no es la superficie de esta misma agua. El peso es
+    // continuo para que cruzar el umbral seco no cambie el flujo de golpe.
+    let weight = |n: &State| ((n.h - h_dry) / (0.5 * s.h)).clamp(0.0, 1.0);
     let slope = |f: fn(&State) -> f64| match (&lo, &hi) {
         (Some(a), Some(b)) => minmod(f(&s) - f(a), f(b) - f(&s)),
-        (Some(a), None) if !above(a) => f(&s) - f(a),
-        (None, Some(b)) if !above(b) => f(b) - f(&s),
-        _ => 0.0,
+        (Some(a), None) => weight(a) * (f(&s) - f(a)),
+        (None, Some(b)) => weight(b) * (f(b) - f(&s)),
+        (None, None) => 0.0,
     };
     // El tirante en las caras no puede ser negativo.
     let half_h = (0.5 * slope(|s| s.h)).clamp(-0.5 * s.h, 0.5 * s.h);
@@ -1097,5 +1136,35 @@ fn muscl(s: State, lo: Option<State>, hi: Option<State>, h_dry: f64) -> Faces {
             u: s.u + k_hi * du,
             v: s.v + k_hi * dv,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Una película de agua cuesta arriba de una celda de borde no es la
+    /// superficie de ese charco: que esté apenas por encima o por debajo del
+    /// umbral seco no puede cambiar el flujo.
+    #[test]
+    fn a_film_next_to_an_edge_cell_changes_nothing() {
+        let h_dry = 1e-5;
+        let pool = State {
+            h: 0.05,
+            z: 0.09,
+            u: -0.2,
+            v: 0.0,
+        };
+        let film = |h| State {
+            h,
+            z: 0.23,
+            u: 0.0,
+            v: 0.0,
+        };
+        let lo = |h| muscl(pool, None, Some(film(h)), h_dry).lo;
+        let (below, above) = (lo(0.99 * h_dry), lo(1.01 * h_dry));
+        assert!((below.z + below.h - 0.14).abs() < 1e-12, "{below:?}");
+        assert!((below.h - above.h).abs() < 1e-5, "{below:?} {above:?}");
+        assert!((below.z - above.z).abs() < 1e-5, "{below:?} {above:?}");
     }
 }

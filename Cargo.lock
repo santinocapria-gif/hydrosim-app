@@ -1837,6 +1837,7 @@ name = "hs-coupling"
 version = "0.1.0"
 dependencies = [
  "hs-core",
+ "hs-gpu",
  "hs-hydrology",
  "hs-mesh",
  "hs-model",
@@ -1858,6 +1859,22 @@ dependencies = [
  "serde",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "hs-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "hs-core",
+ "hs-hydrology",
+ "hs-mesh",
+ "hs-model",
+ "hs-surface",
+ "pollster 0.4.0",
+ "serde",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -1978,6 +1995,7 @@ dependencies = [
  "hs-core",
  "hs-coupling",
  "hs-gis",
+ "hs-gpu",
  "hs-mesh",
  "hs-model",
  "hs-network",

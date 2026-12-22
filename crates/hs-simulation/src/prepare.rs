@@ -22,6 +22,19 @@ pub struct Job {
     pub root: PathBuf,
     pub project: Project,
     pub model: Uuid,
+    /// Depende de la computadora, no del modelo.
+    #[serde(default)]
+    pub processor: Processor,
+}
+
+/// Dónde se hacen los pasos hidráulicos.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Processor {
+    #[default]
+    Cpu,
+    /// Placa de video; si no puede, la CPU, con una advertencia.
+    Gpu,
 }
 
 impl Job {
@@ -69,6 +82,7 @@ impl Job {
             root,
             project: p,
             model,
+            processor: Processor::Cpu,
         })
     }
 

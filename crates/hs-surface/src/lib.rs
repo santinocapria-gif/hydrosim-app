@@ -13,6 +13,8 @@
 //!
 //! Opcional: ecuación inercial local, aproximada (`inertial`).
 
+pub mod accel;
+mod accelerated;
 mod flux;
 mod inertial;
 mod solver;
