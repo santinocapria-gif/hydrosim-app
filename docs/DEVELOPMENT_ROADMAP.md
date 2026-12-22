@@ -40,6 +40,8 @@ Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cump
 
 Estado de la Fase 5: elementos, `.inp`, acoplamiento, desbordes, obstrucciones y fallas cumplidos; error conjunto 0,006 % en el evento de prueba, hasta 0,8 % en llenados bruscos. **Falta para cerrarla**: EA test 8A (requiere sus datos).
 
+Estado de la Fase 6: contenido completo. **Falta para cerrarla**: comprobar la fluidez con 1 M de celdas en una placa de video real; el entorno de desarrollo no tiene.
+
 Nota: la Fase 7 no es la primera validación; cada fase valida su propio incremento. Fase 7 consolida y compara contra motores externos.
 
 ## MVP (fin de Fase 6 recortada)

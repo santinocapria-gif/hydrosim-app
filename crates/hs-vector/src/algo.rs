@@ -195,7 +195,13 @@ pub fn triangulate_ring(ring: &[Vertex]) -> Vec<[usize; 3]> {
                     return false;
                 }
                 let q = p(j);
-                orient(a, b, q) >= 0.0 && orient(b, c, q) >= 0.0 && orient(c, a, q) >= 0.0
+                // Un vértice repetido (unión con un hueco) no tapa la oreja.
+                q != a
+                    && q != b
+                    && q != c
+                    && orient(a, b, q) >= 0.0
+                    && orient(b, c, q) >= 0.0
+                    && orient(c, a, q) >= 0.0
             });
             if !contains {
                 tris.push([ia, ib, ic]);
@@ -212,6 +218,98 @@ pub fn triangulate_ring(ring: &[Vertex]) -> Vec<[usize; 3]> {
         tris.push([idx[0], idx[1], idx[2]]);
     }
     tris
+}
+
+/// Une los huecos al anillo exterior con cortes de ida y vuelta.
+fn join_holes(exterior: &[Vertex], holes: &[Vec<Vertex>]) -> Vec<Vertex> {
+    let oriented = |r: &[Vertex], ccw: bool| {
+        let mut r = r.to_vec();
+        if (signed_area(&r) > 0.0) != ccw {
+            r.reverse();
+        }
+        r
+    };
+    let p = |v: &Vertex| [v[0], v[1]];
+    let mut ring = oriented(exterior, true);
+    let mut left: Vec<Vec<Vertex>> = holes
+        .iter()
+        .filter(|h| h.len() >= 3)
+        .map(|h| oriented(h, false))
+        .collect();
+    while !left.is_empty() {
+        // El corte más corto que no cruza ningún borde.
+        let mut cuts: Vec<(f64, usize, usize, usize)> = Vec::new();
+        for (h, hole) in left.iter().enumerate() {
+            for (j, q) in hole.iter().enumerate() {
+                for (i, r) in ring.iter().enumerate() {
+                    cuts.push((dist(p(q), p(r)), h, j, i));
+                }
+            }
+        }
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let clear = |h: usize, j: usize, i: usize| {
+            let (a, b) = (p(&left[h][j]), p(&ring[i]));
+            std::iter::once(&ring).chain(&left).all(|r| {
+                (0..r.len()).all(|k| {
+                    let (c, d) = (p(&r[k]), p(&r[(k + 1) % r.len()]));
+                    c == a || c == b || d == a || d == b || !segments_intersect(a, b, c, d)
+                })
+            })
+        };
+        let Some(&(_, h, j, i)) = cuts.iter().find(|c| clear(c.1, c.2, c.3)) else {
+            break; // hueco fuera del anillo o cruzado con él
+        };
+        let mut hole = left.swap_remove(h);
+        hole.rotate_left(j);
+        let back = [hole[0], ring[i]];
+        ring.splice(i + 1..i + 1, hole.into_iter().chain(back));
+    }
+    ring
+}
+
+/// Prisma recto: techo y paredes, sin piso. Triángulos con la normal de cada
+/// vértice, hacia afuera. Para visualización.
+pub fn prism(
+    exterior: &[Vertex],
+    holes: &[Vec<Vertex>],
+    base: f64,
+    top: f64,
+) -> Vec<(Vertex, [f32; 3])> {
+    let mut out = Vec::new();
+    let roof = join_holes(exterior, holes);
+    for t in triangulate_ring(&roof) {
+        out.extend(t.map(|k| ([roof[k][0], roof[k][1], top], [0.0, 0.0, 1.0])));
+    }
+    for (r, outer) in std::iter::once((exterior, true)).chain(holes.iter().map(|h| (&h[..], false)))
+    {
+        let s = if (signed_area(r) > 0.0) == outer {
+            1.0
+        } else {
+            -1.0
+        };
+        for k in 0..r.len() {
+            let (a, b) = (r[k], r[(k + 1) % r.len()]);
+            let l = dist([a[0], a[1]], [b[0], b[1]]);
+            if l == 0.0 {
+                continue;
+            }
+            let n = [
+                (s * (b[1] - a[1]) / l) as f32,
+                (s * (a[0] - b[0]) / l) as f32,
+                0.0,
+            ];
+            let v = |q: Vertex, z: f64| ([q[0], q[1], z], n);
+            out.extend([
+                v(a, base),
+                v(b, base),
+                v(b, top),
+                v(a, base),
+                v(b, top),
+                v(a, top),
+            ]);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -325,5 +423,39 @@ mod tests {
             let m = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
             assert!(50.0 - dist(m, [0.0, 0.0]) <= tol + 1e-12);
         }
+    }
+
+    #[test]
+    fn prism_with_courtyards_has_the_exact_roof_and_outward_walls() {
+        let sq = |x: f64, y: f64, l: f64| {
+            vec![
+                [x, y, 0.0],
+                [x + l, y, 0.0],
+                [x + l, y + l, 0.0],
+                [x, y + l, 0.0],
+            ]
+        };
+        let (x, y) = (5_512_345.0, 6_170_987.0);
+        let ext = sq(x, y, 10.0);
+        let mut holes = vec![sq(x + 1.0, y + 1.0, 3.0), sq(x + 5.0, y + 5.0, 2.0)];
+        holes[1].reverse();
+        let v = prism(&ext, &holes, 1.0, 4.0);
+        let inside =
+            |p: [f64; 2]| point_in_ring(p, &ext) && !holes.iter().any(|h| point_in_ring(p, h));
+        let mut roof = 0.0;
+        for t in v.chunks(3) {
+            let (p, n) = (t[0].0, t[0].1);
+            let mid = [0, 1, 2].map(|k| (t[0].0[k] + t[1].0[k] + t[2].0[k]) / 3.0);
+            if n[2] > 0.0 {
+                assert_eq!(p[2], 4.0);
+                roof += signed_area(&[t[0].0, t[1].0, t[2].0]).abs();
+                assert!(inside([mid[0], mid[1]]));
+            } else {
+                let at = |s: f64| [mid[0] + s * n[0] as f64, mid[1] + s * n[1] as f64];
+                assert!(!inside(at(0.1)) && inside(at(-0.1)), "{mid:?} {n:?}");
+            }
+        }
+        assert!((roof - (100.0 - 9.0 - 4.0)).abs() < 1e-9, "{roof}");
+        assert_eq!(v.iter().filter(|q| q.1[2] == 0.0).count(), 12 * 6);
     }
 }

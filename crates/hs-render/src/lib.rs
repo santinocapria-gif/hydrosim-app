@@ -1,13 +1,15 @@
 //! `hs-render`: visualización 3D técnica.
 //!
-//! Regla de arquitectura: este crate sólo **lee** datos (terreno, y en Fase 6
-//! resultados). No depende de ningún solver y no modifica geometría.
+//! Regla de arquitectura: este crate sólo **lee** datos (terreno, resultados,
+//! geometría). No depende de ningún solver y no modifica nada.
 
 pub mod camera;
 pub mod colormap;
+pub mod grid;
+pub mod scene;
 pub mod terrain_mesh;
-pub mod terrain_renderer;
 
 pub use camera::OrbitCamera;
-pub use terrain_mesh::TerrainMesh;
-pub use terrain_renderer::TerrainRenderer;
+pub use grid::{GridView, PARTICLES, State};
+pub use scene::{Overlay, Rod, Scene, Style, Vertex, WaterColor};
+pub use terrain_mesh::{LocalFrame, TerrainMesh};

@@ -65,11 +65,12 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 ## ADR-015 Unidades
 - SI interno (m, s, m³/s) con crate `uom` en interfaces públicas; conversiones sólo en bordes (importación, UI, `.inp`).
 
-## ADR-016 Resultados 2D en GeoTIFF hasta la Fase 6
+## ADR-016 Resultados 2D en GeoTIFF
 - **Decisión**: cada instante y cada máximo es un GeoTIFF Float32 comprimido; series en CSV. Reemplaza provisoriamente a Zarr (ADR-011).
 - **Razones**: se abren directamente en QGIS para revisar el solver, sin dependencia nueva; la app muestra un instante por vez.
 - **Límite**: hasta 1000 instantes por corrida. Leer una celda en todo el tiempo obliga a abrir todos los archivos.
-- **Revisar** en Fase 6, cuando la línea de tiempo y la vista 3D necesiten lectura por bloques.
+- **Revisado en Fase 6: se mantiene.** Un mapa de 1 M de celdas se lee en 16 a 21 ms y se escribe en unos 100 ms (4 núcleos). Los tres mapas de un instante se leen a la vez, en segundo plano y por adelantado. En una corrida real de 960 000 celdas y 61 instantes (180 MB): 33 a 38 ms por instante, y 155 ms la curva completa de un punto, que lee sólo un bloque de cada archivo. Un formato propio leería más rápido, pero duplicaría los datos o dejaría de abrirse en QGIS.
+- **Revisar** si hacen falta mallas de más de 10 M de celdas o más de 1000 instantes (Fase 9).
 
 ## ADR-017 Representación de la red en SWMM
 - **Decisión**: cámaras como `STORAGE` de área constante, `SURCHARGE_METHOD SLOT`, conductos divididos en tramos de hasta 10 m y paso fijo.
@@ -80,3 +81,11 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Costo**: con `SLOT` la sección en carga crece con la presión y la pérdida por fricción sale hasta 5 % menor que Manning. Con `EXTRAN` coincide (0,03 %), pero se priorizó conservar el agua.
 - **Captación**: ecuaciones de HEC-22 (las mismas que usa SWMM 5.2), con el tirante del modelo 2D en vez de las fórmulas de eficiencia en pendiente.
 - **Revisar** en Fase 7, con el EA test 8A.
+
+## ADR-018 Superficie del agua en la GPU
+- **Decisión**: fondo y dos instantes van como texturas de una celda por texel. Los vértices son las esquinas de celda y se calculan en el shader; no hay malla en memoria. Las partículas se mueven en un compute shader.
+- **Qué se dibuja**: sólo celdas con tirante ≥ umbral (1 cm por defecto, editable). El color usa el valor exacto de la celda. La cota de cada esquina promedia sólo las celdas mojadas que la tocan: es para que la superficie sea continua, no cambia ningún valor mostrado.
+- **Tiempo**: entre dos instantes guardados se interpola linealmente, sólo si los dos están leídos, y la interfaz lo indica. Nunca más allá del último. El reloj espera la lectura, no saltea instantes.
+- **Partículas**: avanzan con la velocidad del agua durante el tiempo simulado (punto medio, hasta 64 subpasos por cuadro). Mueren al llegar a seco.
+- **Profundidad invertida** en `f32`: con la convencional, 1 cm de agua se confundía con el fondo al ver un modelo de 600 m entero.
+- **Límite**: 8192 celdas por lado, el tamaño de textura garantizado.

@@ -311,8 +311,31 @@ pub fn read_raster(path: &Path) -> HsResult<(Raster, bool)> {
         }
     }
     let r = Raster::new(w, h, geo, crs, data)?;
-    tracing::info!(path = %path.display(), w, h, "raster leído");
+    tracing::debug!(path = %path.display(), w, h, "raster leído");
     Ok((r, nodata.is_some()))
+}
+
+/// Valor de la celda que contiene el punto, leyendo sólo su bloque. `NaN` si
+/// no tiene dato, `None` si el punto cae fuera.
+pub fn read_value(path: &Path, p: [f64; 2]) -> HsResult<Option<f32>> {
+    crate::init();
+    let ds = Dataset::open(path).map_err(gerr)?;
+    let (w, h) = ds.raster_size();
+    let geo = GeoTransform::from_gdal(ds.geo_transform().map_err(gerr)?);
+    if geo.is_rotated() {
+        return Err(HsError::InvalidInput("raster rotado".into()));
+    }
+    let (c, r) = geo.world_to_pixel(p[0], p[1]);
+    if c < 0.0 || r < 0.0 || c >= w as f64 || r >= h as f64 {
+        return Ok(None);
+    }
+    let band = ds.rasterband(1).map_err(gerr)?;
+    let v = band
+        .read_as::<f32>((c as isize, r as isize), (1, 1), (1, 1), None)
+        .map_err(gerr)?
+        .data()[0];
+    let empty = band.no_data_value().is_some_and(|n| v == n as f32);
+    Ok(Some(if empty { f32::NAN } else { v }))
 }
 
 /// Escribe un GeoTIFF Float32 comprimido (DEFLATE, en mosaicos).

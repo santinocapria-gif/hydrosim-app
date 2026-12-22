@@ -6,6 +6,7 @@ use common::project;
 use hs_gis::Crs;
 use hs_model::surface::SurfaceModel;
 use hs_model::vector::Geometry;
+use hs_simulation::frames::{Frames, OUTSIDE, load_scene};
 use hs_simulation::results::{Field, Run, SUMMARY_FILE, list_runs, runs_dir};
 use hs_simulation::{Job, prepare, run};
 
@@ -117,4 +118,76 @@ fn explains_what_is_missing() {
     // El edificio (id 1) no toca el contorno.
     assert!(error(&|m| m.boundaries[0].line.feature = 1).contains("no toca el contorno"));
     assert!(error(&|m| m.boundaries[0].line.feature = 99).contains("ya no existe"));
+}
+
+/// Lo que lee el visor coincide con los mapas, en curso y al terminar.
+#[test]
+fn frames_can_be_read_while_the_run_advances() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, id) = project(d.path());
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let out = runs_dir(d.path()).join("a");
+    let mut seen = Vec::new();
+    let s = run(
+        &job,
+        &out,
+        |_, _| {
+            // Fondo y trabajo ya están cuando la corrida se anuncia.
+            let scene = load_scene(&out).unwrap();
+            assert_eq!(scene.buildings.len(), 1);
+        },
+        |p| {
+            let f = Frames::live(&out, job.surface_model().unwrap(), p.saved);
+            if f.times.len() > seen.len() {
+                let last = f.load(f.times.len() - 1).unwrap();
+                seen.push((*f.times.last().unwrap(), last));
+            }
+        },
+    )
+    .unwrap();
+    let r = Run::open(&out).unwrap();
+    let f = r.frames();
+    assert_eq!(f.times, s.times);
+    assert_eq!(seen.len(), 6);
+    for (k, (t, live)) in seen.iter().enumerate() {
+        assert_eq!(*t, s.times[k]);
+        assert_eq!(*live, f.load(k).unwrap());
+    }
+
+    let last = f.load(5).unwrap();
+    let h = r.load(Field::Depth(5)).unwrap();
+    let v = r.load(Field::VelocityNorth(5)).unwrap();
+    assert_eq!((last.width, last.height), (h.width, h.height));
+    for (k, c) in last.cells.iter().enumerate() {
+        if h.data[k].is_nan() {
+            assert_eq!(*c, OUTSIDE);
+        } else {
+            assert_eq!((c[0], c[2]), (h.data[k], v.data[k]));
+        }
+    }
+    // Serie en un punto = lectura celda por celda.
+    let (x, y) = h.geo.pixel_center(30.0, 10.0);
+    let series = f.at([x, y]).unwrap().unwrap();
+    assert_eq!(series.len(), 6);
+    for (k, q) in series.iter().enumerate() {
+        assert_eq!(*q, f.load(k).unwrap().cells[10 * h.width + 30]);
+    }
+    assert!(f.at([x + 1e4, y]).unwrap().is_none());
+}
+
+/// Las corridas de versiones anteriores no guardaban el fondo.
+#[test]
+fn rebuilds_the_bed_of_older_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, id) = project(d.path());
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let out = runs_dir(d.path()).join("a");
+    run(&job, &out, |_, _| {}, |_| {}).unwrap();
+    let a = load_scene(&out).unwrap();
+    std::fs::remove_file(out.join(Field::Bed.file())).unwrap();
+    let b = load_scene(&out).unwrap();
+    assert_eq!((a.bed.width, a.bed.geo), (b.bed.width, b.bed.geo));
+    for (a, b) in a.bed.data.iter().zip(&b.bed.data) {
+        assert!(a == b || a.is_nan() && b.is_nan());
+    }
 }

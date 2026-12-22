@@ -7,11 +7,13 @@
 //! Las corridas de la interfaz van siempre en el proceso worker; la interfaz
 //! usa de aquí sólo la vista previa de malla, el protocolo y la lectura.
 
+pub mod frames;
 pub mod prepare;
 pub mod protocol;
 pub mod results;
 mod run;
 
+pub use frames::{Frames, RunScene, Snapshot, load_scene};
 /// Lectura y escritura de redes en el formato de SWMM.
 pub use hs_network::inp;
 pub use prepare::{Job, Prepared, PreparedNetwork, prepare};

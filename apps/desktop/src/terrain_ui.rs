@@ -4,11 +4,8 @@
 use crate::app::{AppState, Level};
 use crate::theme;
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, Vec2};
-use eframe::egui_wgpu;
 use hs_gis::{ARGENTINA_CRS, Crs, Raster};
 use hs_model::terrain::TerrainLayer;
-use hs_render::terrain_renderer::TerrainStyle;
-use hs_render::{OrbitCamera, TerrainMesh, TerrainRenderer};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,8 +14,6 @@ use uuid::Uuid;
 
 /// Lado máximo (en píxeles) de la textura de la vista 2D.
 const MAX_TEX_2D: usize = 2048;
-/// Lado máximo (en vértices) de la malla de visualización 3D.
-const MAX_SIDE_3D: usize = 1024;
 
 enum Job {
     Probed {
@@ -148,30 +143,6 @@ impl Default for View2d {
     }
 }
 
-struct View3d {
-    key: Option<Uuid>,
-    mesh: Option<TerrainMesh>,
-    renderer: Option<TerrainRenderer>,
-    tex_id: Option<egui::TextureId>,
-    camera: OrbitCamera,
-    style: TerrainStyle,
-    hover: Option<(f64, f64, f64)>,
-}
-
-impl Default for View3d {
-    fn default() -> Self {
-        Self {
-            key: None,
-            mesh: None,
-            renderer: None,
-            tex_id: None,
-            camera: OrbitCamera::framing(100.0),
-            style: TerrainStyle::default(),
-            hover: None,
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct TerrainUi {
     cache: HashMap<Uuid, Arc<Raster>>,
@@ -181,7 +152,6 @@ pub(crate) struct TerrainUi {
     jobs: Vec<Receiver<Job>>,
     busy: Vec<String>,
     view2d: View2d,
-    view3d: View3d,
 }
 
 fn spawn(app: &mut AppState, what: &str, f: impl FnOnce() -> Job + Send + 'static) {
@@ -658,7 +628,7 @@ pub(crate) fn active_raster(app: &AppState) -> Option<(Uuid, Arc<Raster>)> {
     Some((id, app.terrain.cache.get(&id)?.clone()))
 }
 
-fn placeholder(app: &AppState, ui: &mut egui::Ui) -> bool {
+pub(crate) fn placeholder(app: &AppState, ui: &mut egui::Ui) -> bool {
     if app.open.is_none() {
         ui.label(RichText::new("Sin proyecto abierto.").color(theme::MUTED));
         return true;
@@ -875,6 +845,15 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     crate::network_ui::paint(app, &painter, &xf, resp.hover_pos());
     crate::network_ui::paint_legend(app, &painter, rect);
     crate::surface_ui::paint_legend(app, &painter, rect);
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        app.playback.ask(xf.to_world(p));
+    }
+    if let Some(q) = &app.playback.probe {
+        let edge = egui::Stroke::new(2.0, Color32::BLACK);
+        painter.circle(xf.to_screen(q.at), 5.0, Color32::WHITE, edge);
+    }
     let v = &mut app.terrain.view2d;
     let pan = resp.dragged_by(egui::PointerButton::Middle)
         || resp.dragged_by(egui::PointerButton::Secondary)
@@ -952,150 +931,4 @@ fn format_len(m: f64) -> String {
     } else {
         format!("{m} m")
     }
-}
-
-/// Vista 3D del terreno sobre wgpu.
-pub(crate) fn view3d(app: &mut AppState, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) {
-    if placeholder(app, ui) {
-        return;
-    }
-    let Some(rs) = rs else {
-        ui.label(
-            RichText::new("Vista 3D no disponible: no hay dispositivo gráfico wgpu.")
-                .color(theme::ERROR),
-        );
-        return;
-    };
-    let (id, r) = active_raster(app).expect("verificado");
-    let v = &mut app.terrain.view3d;
-    if v.key != Some(id) {
-        let mesh = TerrainMesh::from_raster(&r, MAX_SIDE_3D);
-        v.camera = OrbitCamera::framing(mesh.extent);
-        v.camera.target.z = (mesh.z_range * 0.5) as f32;
-        v.renderer = Some(TerrainRenderer::new(&rs.device, &mesh));
-        v.mesh = Some(mesh);
-        v.key = Some(id);
-    }
-    ui.horizontal(|ui| {
-        ui.label("Exageración vertical");
-        ui.add(
-            egui::DragValue::new(&mut v.style.vertical_exaggeration)
-                .range(0.1..=50.0)
-                .speed(0.05)
-                .suffix("×"),
-        );
-        ui.separator();
-        ui.label("Curvas cada");
-        ui.add(
-            egui::DragValue::new(&mut v.style.contour_interval)
-                .range(0.0..=1000.0)
-                .speed(0.05)
-                .suffix(" m"),
-        );
-        ui.separator();
-        if ui.button("Encuadrar").clicked()
-            && let Some(m) = &v.mesh
-        {
-            v.camera = OrbitCamera::framing(m.extent);
-            v.camera.target.z = (m.z_range * 0.5) as f32;
-        }
-        if let Some(m) = &v.mesh
-            && m.step > 1
-        {
-            ui.label(
-                RichText::new(format!(
-                    "Visualización submuestreada 1:{} (el cálculo usa la malla hidráulica)",
-                    m.step
-                ))
-                .color(theme::MUTED),
-            );
-        }
-    });
-    let size = ui.available_size();
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-    if resp.dragged_by(egui::PointerButton::Primary) {
-        let d = resp.drag_delta();
-        v.camera.orbit(-d.x * 0.008, d.y * 0.008);
-    }
-    if resp.dragged_by(egui::PointerButton::Secondary)
-        || resp.dragged_by(egui::PointerButton::Middle)
-    {
-        let d = resp.drag_delta();
-        v.camera.pan(d.x, d.y, rect.height());
-    }
-    if resp.hovered() {
-        let s = ui.input(|i| i.smooth_scroll_delta.y);
-        if s != 0.0 {
-            v.camera.zoom((-s * 0.002).exp());
-        }
-    }
-    let ppp = ui.ctx().pixels_per_point();
-    let px = ((rect.width() * ppp) as u32, (rect.height() * ppp) as u32);
-    let (Some(mesh), Some(renderer)) = (&v.mesh, &mut v.renderer) else {
-        return;
-    };
-    let (view, recreated) = renderer.render(&rs.device, &rs.queue, px, &v.camera, &v.style, mesh);
-    let mut egui_r = rs.renderer.write();
-    match v.tex_id {
-        Some(tid) if recreated => egui_r.update_egui_texture_from_wgpu_texture(
-            &rs.device,
-            view,
-            eframe::wgpu::FilterMode::Linear,
-            tid,
-        ),
-        Some(_) => {}
-        None => {
-            v.tex_id = Some(egui_r.register_native_texture(
-                &rs.device,
-                view,
-                eframe::wgpu::FilterMode::Linear,
-            ))
-        }
-    }
-    drop(egui_r);
-    let painter = ui.painter_at(rect);
-    if let Some(tid) = v.tex_id {
-        painter.image(
-            tid,
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-    v.hover = None;
-    if let Some(hp) = resp.hover_pos() {
-        let nx = (hp.x - rect.left()) / rect.width() * 2.0 - 1.0;
-        let ny = 1.0 - (hp.y - rect.top()) / rect.height() * 2.0;
-        let ex = v.style.vertical_exaggeration;
-        let mut cam = v.camera;
-        cam.target.z *= ex;
-        let (o, d) = cam.ray(nx, ny, rect.width() / rect.height().max(1.0));
-        if let Some(p) = mesh.pick(o, d, ex) {
-            v.hover = Some(mesh.to_world(p));
-        }
-    }
-    if let Some((x, y, _)) = v.hover {
-        // cota leída del DEM completo, no de la malla de visualización
-        let z = r
-            .sample_bilinear(x, y)
-            .map(|z| format!("{z:.3} m"))
-            .unwrap_or("sin dato".into());
-        let txt = format!("X {x:.2}   Y {y:.2}   Z {z}");
-        let galley =
-            painter.layout_no_wrap(txt, egui::FontId::monospace(12.0), Color32::from_gray(235));
-        let pos = egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0);
-        let bg = egui::Rect::from_min_size(
-            pos - galley.size() - Vec2::splat(4.0),
-            galley.size() + Vec2::splat(8.0),
-        );
-        painter.rect_filled(bg, 2.0, Color32::from_black_alpha(170));
-        painter.galley(bg.min + Vec2::splat(4.0), galley, Color32::WHITE);
-    }
-    painter.text(
-        rect.left_top() + Vec2::new(8.0, 8.0),
-        egui::Align2::LEFT_TOP,
-        "Izq: orbitar · Der/medio: desplazar · Rueda: zoom",
-        egui::FontId::proportional(11.0),
-        Color32::from_gray(170),
-    );
 }

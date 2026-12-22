@@ -209,11 +209,15 @@ Estado (Fase 5, `hs-coupling`):
 
 Estado (Fases 4 y 5): `hs-simulation` incluye preparación, corrida, resultados y protocolo (JSON por línea en stdout; el trabajo entra por stdin). La interfaz usa de ese crate sólo la vista previa de malla, la lectura y el protocolo: toda corrida va en el worker. Resultados en GeoTIFF (ADR-016). Sin checkpoints.
 
+Vista en vivo (Fase 6): el worker avisa cuántos instantes guardó (`Progress::saved`) recién cuando sus archivos están completos, y la interfaz los lee del disco. No hizo falta memoria compartida.
+
 ## 9. Visualización 3D (hs-render)
-- Terreno: tiles con LOD (quadtree), exageración vertical uniforme, sombreado de pendiente.
-- Agua: malla derivada de η = z + h por celda (sólo celdas con h > umbral de visualización, documentado), transparencia, normal desde gradiente; colormap por profundidad/velocidad; vectores instanciados; partículas advectadas en compute shader con el campo (u,v) del paso **interpolado temporalmente sólo entre snapshots reales**.
-- Red: conductos como tubos con color por estado (llenado, carga, sobrecarga), cámaras con nivel.
-- Restricción: el render no suaviza, extrapola ni inventa agua donde el solver tiene h ≤ umbral.
+- Terreno: malla de hasta 1024 vértices por lado, exageración vertical uniforme, sombreado. Dentro del modelo se ve el fondo por celda que usó el cálculo. Tiles con LOD (quadtree): pendientes, Fase 9.
+- Agua, vectores y partículas: ADR-018.
+- Red: tubos con el llenado medio según el nivel en sus extremos (libre, > 80 %, en carga), cámaras con su nivel. Se ve a través del terreno.
+- Restricción: el render no suaviza valores, no extrapola ni inventa agua donde el solver tiene h ≤ umbral.
+- `hs-render` recibe vectores de números: no conoce corridas ni solvers. La escena la arma `apps/desktop/src/view3d.rs` con lo que lee `hs_simulation::frames`.
+- `apps/desktop/src/playback.rs` es el reloj único de las vistas 2D y 3D. Lee hasta 8 instantes por adelantado y guarda hasta 768 MB.
 
 ## 10. Persistencia y robustez
 - Proyecto `Nombre.hsim/` (carpeta-paquete): `project.sqlite`, `terrain/`, `meshes/`, `runs/<id>/`, `backups/`, `logs/`.

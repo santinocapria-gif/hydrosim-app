@@ -1,6 +1,6 @@
 [package]
 name = "hs-render"
-description = "Renderer 3D de HYDROSIM sobre wgpu (terreno; agua en Fase 6). Sólo lee datos; nunca calcula hidráulica."
+description = "Renderer 3D de HYDROSIM sobre wgpu (terreno, agua, red y edificios). Sólo lee datos; nunca calcula hidráulica."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
