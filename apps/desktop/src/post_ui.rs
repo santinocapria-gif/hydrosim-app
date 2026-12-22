@@ -618,7 +618,7 @@ fn export(app: &mut AppState, ui: &mut egui::Ui, run: &Run) {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut app.post.rate)
+                        crate::number::drag(&mut app.post.rate)
                             .range(1.0..=30.0)
                             .speed(0.1)
                             .max_decimals(1),

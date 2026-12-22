@@ -271,7 +271,7 @@ pub(crate) fn unit_drag(
 ) -> bool {
     let mut x = *v / unit;
     let r = ui.add(
-        egui::DragValue::new(&mut x)
+        crate::number::drag(&mut x)
             .range(0.0..=max)
             .speed(speed)
             .max_decimals(4)
@@ -608,7 +608,7 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
 fn storm_form(f: &mut StormForm, ui: &mut egui::Ui) -> Option<(Hyetograph, String)> {
     let num = |ui: &mut egui::Ui, v: &mut f64, max: f64, speed: f64, suffix: &str| {
         ui.add(
-            egui::DragValue::new(v)
+            crate::number::drag(v)
                 .range(0.0..=max)
                 .speed(speed)
                 .suffix(suffix),
@@ -1152,7 +1152,7 @@ fn terrain(app: &mut AppState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label("Área mínima de aporte");
         ui.add(
-            egui::DragValue::new(&mut h.min_area_ha)
+            crate::number::drag(&mut h.min_area_ha)
                 .range(1e-4..=1e6)
                 .speed(0.01)
                 .suffix(" ha"),
@@ -1463,7 +1463,7 @@ fn excess(app: &mut AppState, ui: &mut egui::Ui) {
             });
         ui.label("Paso");
         ui.add(
-            egui::DragValue::new(&mut h.dt_s)
+            crate::number::drag(&mut h.dt_s)
                 .range(1.0..=3600.0)
                 .suffix(" s"),
         );
