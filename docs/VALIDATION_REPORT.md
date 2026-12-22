@@ -95,7 +95,11 @@ Límites:
   al pie de una caída, contra una pared que recibe un chorro ni sobre un vertedero de cresta aguda.
 - **Curva nivel-caudal** como borde: el caudal sale como dice la curva (probado en `hs-surface`). Que la curva
   represente la obra es responsabilidad de quien la carga.
-- **Placa de video**: la GPU_NOTE
+- **Placa de video**: 18 casos corridos con `--gpu` sobre un emulador, el 22/12/2026. Dan el mismo veredicto que en
+  la CPU y los valores apenas cambian en la última cifra informada, salvo el lago en reposo: allí queda una
+  velocidad de 0,04 mm/s, el redondeo de 32 bits, y no cumple el límite pensado para 64 bits. El volumen cierra
+  dentro de 1e-8. Los estudios y las opciones aproximadas no se corrieron. **Falta en una placa real**: la app la compara
+  con la CPU antes de habilitarla.
 - **Ecuación inercial local**: es una opción aproximada. Sirve para llanuras con flujo lento (EA 2 y EA 4). No
   representa resaltos ni régimen supercrítico: el programa avisa cuando los hay.
 
