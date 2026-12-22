@@ -591,7 +591,7 @@ pub(crate) fn layers_panel(app: &mut AppState, ui: &mut egui::Ui) {
     ui.separator();
     crate::vector_ui::layers_panel(app, ui);
     ui.separator();
-    ui.label(RichText::new("Red de drenaje — Fase 5").color(theme::MUTED));
+    crate::network_ui::layers_panel(app, ui);
 }
 
 /// Propiedades de la capa de terreno activa.
@@ -765,6 +765,7 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
         return;
     }
     crate::vector_ui::toolbar(app, ui);
+    crate::network_ui::toolbar(app, ui);
     let raster = active_raster(app);
     if let Some((id, r)) = &raster {
         let v = &mut app.terrain.view2d;
@@ -778,15 +779,21 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
         let (a, b, c, d) = r.bounds();
         [a, b, c, d]
     });
-    let extent = match (raster_bounds, crate::vector_ui::extent(app)) {
-        (Some(a), Some(b)) => Some([
+    let extent = [
+        raster_bounds,
+        crate::vector_ui::extent(app),
+        crate::network_ui::extent(app),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|a, b| {
+        [
             a[0].min(b[0]),
             a[1].min(b[1]),
             a[2].max(b[2]),
             a[3].max(b[3]),
-        ]),
-        (a, b) => a.or(b),
-    };
+        ]
+    });
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 28));
@@ -858,7 +865,15 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     };
     crate::hydro_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
     crate::surface_ui::paint_overlay(app, ui.ctx(), &painter, &xf);
-    let consumed = crate::vector_ui::interact_and_paint(app, ui, &resp, &painter, &xf);
+    let network = crate::network_ui::editing(app);
+    let consumed = if network {
+        crate::vector_ui::paint(app, &painter, &xf);
+        crate::network_ui::interact(app, ui, &resp, &xf)
+    } else {
+        crate::vector_ui::interact_and_paint(app, ui, &resp, &painter, &xf)
+    };
+    crate::network_ui::paint(app, &painter, &xf, resp.hover_pos());
+    crate::network_ui::paint_legend(app, &painter, rect);
     crate::surface_ui::paint_legend(app, &painter, rect);
     let v = &mut app.terrain.view2d;
     let pan = resp.dragged_by(egui::PointerButton::Middle)
@@ -869,7 +884,11 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
         v.center.0 -= d.x as f64 * v.scale;
         v.center.1 += d.y as f64 * v.scale;
     }
-    if resp.double_clicked() && !consumed && app.vector.tool == crate::vector_ui::Tool::Select {
+    if resp.double_clicked()
+        && !consumed
+        && !network
+        && app.vector.tool == crate::vector_ui::Tool::Select
+    {
         v.fit_pending = true;
     }
     // barra de escala

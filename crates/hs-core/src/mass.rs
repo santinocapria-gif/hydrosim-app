@@ -42,19 +42,28 @@ pub enum MassTerm {
     BoundaryOutflow,
     /// Salida: evaporación / otras pérdidas explícitas.
     OtherLoss,
+    /// Entrada a la superficie: agua que devuelve la red de drenaje.
+    NetworkInflow,
+    /// Salida de la superficie: agua que capta la red de drenaje.
+    NetworkOutflow,
 }
 
 impl MassTerm {
-    pub const ALL: [MassTerm; 5] = [
+    pub const ALL: [MassTerm; 7] = [
         MassTerm::Precipitation,
         MassTerm::BoundaryInflow,
         MassTerm::Infiltration,
         MassTerm::BoundaryOutflow,
         MassTerm::OtherLoss,
+        MassTerm::NetworkInflow,
+        MassTerm::NetworkOutflow,
     ];
 
     pub fn is_inflow(self) -> bool {
-        matches!(self, MassTerm::Precipitation | MassTerm::BoundaryInflow)
+        matches!(
+            self,
+            MassTerm::Precipitation | MassTerm::BoundaryInflow | MassTerm::NetworkInflow
+        )
     }
 }
 
@@ -65,7 +74,7 @@ impl MassTerm {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MassLedger {
     initial_storage: f64,
-    terms: [NeumaierSum; 5],
+    terms: [NeumaierSum; 7],
 }
 
 impl MassLedger {
@@ -73,7 +82,7 @@ impl MassLedger {
         assert!(initial_storage_m3.is_finite() && initial_storage_m3 >= 0.0);
         Self {
             initial_storage: initial_storage_m3,
-            terms: [NeumaierSum::default(); 5],
+            terms: [NeumaierSum::default(); 7],
         }
     }
 

@@ -46,7 +46,26 @@ enum Cmd {
         #[arg(long)]
         crs: Option<String>,
     },
-    /// Corre un modelo de superficie 2D del proyecto.
+    /// Importa una red de drenaje desde un .inp de SWMM en unidades métricas.
+    NetworkImport {
+        project: PathBuf,
+        file: PathBuf,
+        /// CRS de las coordenadas; por defecto, el del proyecto.
+        #[arg(long)]
+        crs: Option<String>,
+    },
+    /// Exporta una red del proyecto a .inp para abrirla en SWMM.
+    NetworkExport {
+        project: PathBuf,
+        file: PathBuf,
+        /// Nombre de la red (se puede omitir si hay una sola).
+        #[arg(long)]
+        network: Option<String>,
+        /// Duración de la simulación (h).
+        #[arg(long, default_value_t = 6.0)]
+        hours: f64,
+    },
+    /// Corre un modelo de superficie 2D del proyecto, con su red si tiene.
     Surface {
         project: PathBuf,
         /// Nombre del modelo (se puede omitir si hay uno solo).
@@ -62,6 +81,24 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         out_dir: PathBuf,
     },
+}
+
+/// El elemento con ese nombre, o el único que hay.
+fn pick<'a, T>(
+    all: &'a [T],
+    name: Option<&str>,
+    label: fn(&T) -> &String,
+    option: &str,
+) -> Result<&'a T> {
+    match (name, all) {
+        (Some(n), _) => all.iter().find(|t| label(t) == n),
+        (None, [one]) => Some(one),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        let names: Vec<_> = all.iter().map(|t| label(t).as_str()).collect();
+        anyhow::anyhow!("indicá {option}; hay: {}", names.join(", "))
+    })
 }
 
 fn main() -> Result<()> {
@@ -114,6 +151,16 @@ fn main() -> Result<()> {
                 p.storms.len(),
                 p.subcatchments.len()
             );
+            for n in &p.networks {
+                println!(
+                    "Red:         {} — {} nodos, {} enlaces, {} sumideros, {}",
+                    n.name,
+                    n.nodes.len(),
+                    n.links.len(),
+                    n.inlets.len(),
+                    n.crs_label
+                );
+            }
             for m in &p.surface_models {
                 println!(
                     "Modelo 2D:   {} — celda {} m, {} bordes, {:.0} s",
@@ -213,6 +260,58 @@ fn main() -> Result<()> {
             o.store.save(&o.project)?;
             o.store.close()?;
         }
+        Cmd::NetworkImport { project, file, crs } => {
+            hs_gis::init();
+            let mut o = ProjectStore::open(&project)?;
+            let def = crs
+                .or(o.project.info.crs.clone())
+                .ok_or_else(|| anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx"))?;
+            let crs = hs_gis::Crs::from_user_input(&def)?;
+            let name = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or("Red".into());
+            let text = hs_network::inp::read_text(&file)?;
+            let n = hs_network::inp::read(&text, &name, crs.label(), crs.wkt.clone())?;
+            println!(
+                "Importada: {} ({} nodos, {} enlaces, {} sumideros)",
+                n.name,
+                n.nodes.len(),
+                n.links.len(),
+                n.inlets.len()
+            );
+            for r in &n.import_report {
+                println!("  {r}");
+            }
+            if let Err(e) = n.validate_to_run() {
+                println!("  ADVERTENCIA: todavía no se puede correr: {e}");
+            }
+            if o.project.info.crs.is_none() {
+                o.project.info.crs = Some(def);
+            }
+            o.project.networks.push(n);
+            o.store.save(&o.project)?;
+            o.store.close()?;
+        }
+        Cmd::NetworkExport {
+            project,
+            file,
+            network,
+            hours,
+        } => {
+            let o = ProjectStore::open(&project)?;
+            let p = o.project;
+            o.store.close()?;
+            let n = pick(&p.networks, network.as_deref(), |n| &n.name, "--network")?;
+            std::fs::write(
+                &file,
+                hs_network::inp::write(
+                    n,
+                    &hs_network::inp::InpOptions::standalone(hours * 3600.0),
+                )?,
+            )?;
+            println!("Exportada: {}", file.display());
+        }
         Cmd::Surface {
             project,
             model,
@@ -221,24 +320,11 @@ fn main() -> Result<()> {
             let o = ProjectStore::open(&project)?;
             let (p, root) = (o.project, o.store.root().to_path_buf());
             o.store.close()?;
-            let m = match &model {
-                Some(n) => p.surface_models.iter().find(|m| m.name == *n),
-                None if p.surface_models.len() == 1 => p.surface_models.first(),
-                None => None,
-            }
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "indicá --model; hay: {}",
-                    p.surface_models
-                        .iter()
-                        .map(|m| m.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })?;
+            let m = pick(&p.surface_models, model.as_deref(), |m| &m.name, "--model")?;
             let dir = out_dir.unwrap_or_else(|| hs_simulation::results::new_run_dir(&root, m));
             let job = hs_simulation::Job::new(root, &p, m.id)?;
             let mut shown = 0;
+            let mut before = Vec::new();
             let s = hs_simulation::run(
                 &job,
                 &dir,
@@ -247,6 +333,7 @@ fn main() -> Result<()> {
                     for w in warnings {
                         println!("  ADVERTENCIA: {w}");
                     }
+                    before = warnings.to_vec();
                 },
                 |p| {
                     let pct = (100.0 * p.time_s / p.duration_s) as i32;
@@ -262,11 +349,32 @@ fn main() -> Result<()> {
                 "Lluvia {:.3} m³, entrada {:.3}, infiltración {:.3}, salida {:.3}, queda {:.3}",
                 b.rain, b.inflow, b.infiltration, b.outflow, b.storage
             );
-            println!("Error de volumen: {:.1e}", b.relative_error);
+            println!("Error de volumen (superficie): {:.1e}", b.relative_error);
+            if let Some(n) = &s.network {
+                let b = &n.balance;
+                println!(
+                    "Red '{}': captado {:.3} m³, devuelto por bocas {:.3}, por descargas {:.3}, salida {:.3}, queda {:.3}",
+                    n.name,
+                    b.captured,
+                    b.surcharged,
+                    b.discharged,
+                    b.network_outflow,
+                    b.network_storage
+                );
+                println!(
+                    "Error de volumen (superficie y red): {:.3} %; continuidad de SWMM {:.3} %",
+                    100.0 * b.relative_error,
+                    n.swmm_continuity_pct
+                );
+            }
             println!(
                 "Máximos: tirante {:.3} m, velocidad {:.2} m/s",
                 s.max_depth, s.max_speed
             );
+            // Las advertencias de la preparación ya se mostraron.
+            for w in s.warnings.iter().filter(|w| !before.contains(w)) {
+                println!("ADVERTENCIA: {w}");
+            }
             println!("Resultados: {}", dir.display());
         }
         Cmd::Swmm { inp, out_dir } => {

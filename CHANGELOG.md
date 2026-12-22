@@ -1,5 +1,27 @@
 # Changelog
 
+## [Sin publicar] — Fase 5: Red de drenaje y acoplamiento
+### Agregado
+- `hs-model::network`: cámaras, reservorios, descargas, conductos (circular, rectangular, trapecial, ovoide), vertederos, orificios, bombas y sumideros. Obstrucción parcial, cierre total en un instante y clapetas.
+- `hs-network::inp`: genera el `.inp` y lo importa (sólo unidades métricas). Lo que no se puede traer queda en el informe de importación.
+- `hs-coupling`: la superficie 2D y SWMM avanzan juntas. Captación por sumideros y bocas (HEC-22), salida por tapas cuando la red entra en carga y descargas que vuelcan al terreno.
+- Corridas con red: `red_niveles.csv`, `red_caudales.csv`, `red_intercambio.csv`, máximos por elemento y balance de superficie y red en `resumen.json`; además `red.inp`, `red.rpt` y `red.out` de SWMM.
+- Escritorio: panel Red de drenaje, herramientas para dibujarla en la vista 2D con deshacer propio, elección de la red en el modelo 2D y resultados por elemento con curvas y colores en el mapa.
+- CLI: `network-import`, `network-export`; `surface` corre con la red del modelo e informa el balance conjunto.
+- Esquema de proyecto v6 (tabla `network`), migración con backup previo.
+
+### Corregido
+- SWMM no abría archivos en carpetas con acentos en Windows.
+- Panel Propiedades sin desplazamiento vertical.
+
+### Limitaciones conocidas
+- **Acoplamiento sin contrastar con el EA test 8A** (faltan los datos) ni con otro motor.
+- Bocas ahogadas: aproximación. HEC-22 no las cubre.
+- En carga, la pérdida por fricción sale hasta 5 % menor que Manning (ranura de Preissmann, ADR-017).
+- Al llenarse de golpe un conducto seco, SWMM puede perder o crear hasta cerca de 1 % del volumen. El error queda informado en cada corrida.
+- Una descarga que vuelca al terreno no admite que el agua vuelva a entrar.
+- Las subcuencas no descargan en nodos: la lluvia entra por la superficie o por caudales externos. Bombas con arranque y parada por tirante, sin otras reglas.
+
 ## [Sin publicar] — Fase 4: Superficie 2D
 ### Agregado
 - `hs-surface`: solver de aguas someras completas en CPU f64. Volúmenes finitos HLLC, segundo orden (MUSCL + Heun), reconstrucción hidrostática de Chen y Noelle, seco/mojado sin descartar agua, fricción de Manning implícita, paso adaptativo por CFL.

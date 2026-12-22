@@ -77,6 +77,33 @@ unsafe extern "system" {
     pub fn swmm_setValue(property: c_int, index: c_int, value: c_double);
 }
 
+unsafe extern "C" {
+    /// Función interna de `massbal.c` (no está en la API pública): volumen
+    /// guardado en nodos y enlaces, en ft³. Con 0 no modifica el estado.
+    pub fn massbal_getStorage(is_final_storage: c_char) -> c_double;
+}
+
+/// Factor ft³ → m³ con el que el motor convierte caudales y volúmenes
+/// (`swmm5.c`: `Ucf[VOLUME]`, `Qcf[CMS]`).
+pub const M3_PER_FT3: f64 = 0.02832;
+
+/// Hace que `fopen` de SWMM lea las rutas como UTF-8. En Windows el CRT usa por
+/// defecto la página ANSI y falla con carpetas como `C:\Users\José`. Sólo cambia
+/// la categoría de caracteres: el separador decimal sigue siendo el punto.
+#[cfg(windows)]
+pub fn use_utf8_paths() {
+    use std::os::raw::{c_char, c_int};
+    const LC_CTYPE: c_int = 2;
+    unsafe extern "C" {
+        fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+    }
+    // SAFETY: función del CRT con una cadena C constante.
+    unsafe { setlocale(LC_CTYPE, c".UTF8".as_ptr()) };
+}
+
+#[cfg(not(windows))]
+pub fn use_utf8_paths() {}
+
 #[cfg(test)]
 mod tests {
     #[test]

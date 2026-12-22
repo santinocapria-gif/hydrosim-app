@@ -1,7 +1,6 @@
 //! `hs-model`: modelo de dominio. Sólo datos y validación; sin E/S.
 //!
-//! Fase 1 contiene metadatos de proyecto y escenarios. Terreno, geometría,
-//! materiales, red y tormentas se agregan en fases 2–5 (ver DEVELOPMENT_ROADMAP).
+//! Un módulo por tema; ver DEVELOPMENT_ROADMAP para la fase de cada uno.
 
 use chrono::{DateTime, Utc};
 use hs_core::{HsError, HsResult};
@@ -9,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod hydrology;
+pub mod network;
 pub mod surface;
 pub mod terrain;
 pub mod vector;
@@ -83,6 +83,9 @@ pub struct Project {
     /// Modelos de superficie 2D (Fase 4). Ver [`surface`].
     #[serde(default)]
     pub surface_models: Vec<surface::SurfaceModel>,
+    /// Redes de drenaje (Fase 5). Ver [`network`].
+    #[serde(default)]
+    pub networks: Vec<network::Network>,
 }
 
 impl Project {
@@ -97,6 +100,7 @@ impl Project {
             storms: Vec::new(),
             subcatchments: Vec::new(),
             surface_models: Vec::new(),
+            networks: Vec::new(),
         }
     }
 
@@ -198,6 +202,13 @@ impl Project {
                 )));
             }
         }
+        for n in &self.networks {
+            unique("red", &n.name, n.id)?;
+            if n.name.trim().is_empty() {
+                return Err(HsError::InvalidInput("red sin nombre".into()));
+            }
+            named("red", &n.name, n.validate())?;
+        }
         for s in &self.surface_models {
             unique("modelo 2D", &s.name, s.id)?;
             named("modelo 2D", &s.name, s.validate())?;
@@ -213,6 +224,11 @@ impl Project {
                 .is_some_and(|id| !self.storms.iter().any(|t| t.id == id))
             {
                 "tormenta"
+            } else if s
+                .network
+                .is_some_and(|id| !self.networks.iter().any(|n| n.id == id))
+            {
+                "red"
             } else {
                 continue;
             };

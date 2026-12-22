@@ -662,11 +662,22 @@ fn delete_selection(app: &mut AppState) {
 /// Barra de herramientas sobre la vista 2D.
 pub(crate) fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
+        let network = crate::network_ui::editing(app);
         let v = &mut app.vector;
         let prev = v.tool;
-        ui.selectable_value(&mut v.tool, Tool::Select, "Seleccionar");
-        ui.selectable_value(&mut v.tool, Tool::DrawPolygon, "Polígono");
-        ui.selectable_value(&mut v.tool, Tool::DrawLine, "Línea");
+        for (t, name) in [
+            (Tool::Select, "Seleccionar"),
+            (Tool::DrawPolygon, "Polígono"),
+            (Tool::DrawLine, "Línea"),
+        ] {
+            if ui
+                .selectable_label(!network && v.tool == t, name)
+                .clicked()
+            {
+                v.tool = t;
+                app.network.tool = crate::network_ui::Tool::Off;
+            }
+        }
         if v.tool != prev {
             v.draft.clear();
             v.drag = None;
@@ -683,6 +694,7 @@ pub(crate) fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
         ui.checkbox(&mut v.snapping, "Referencia a objetos");
         ui.separator();
         let hint = match v.tool {
+            _ if network => "",
             Tool::Select => {
                 "Clic: seleccionar · Mayús: agregar · arrastrar vértice: mover · Ctrl+clic en arista: insertar vértice · Supr: borrar"
             }
@@ -1027,7 +1039,7 @@ fn rebuild_fill(app: &mut AppState) {
     };
 }
 
-fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
+pub(crate) fn paint(app: &mut AppState, painter: &egui::Painter, xf: &MapXform) {
     if app.vector.fill.revision != app.vector.revision {
         rebuild_fill(app);
     }

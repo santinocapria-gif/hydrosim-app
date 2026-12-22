@@ -302,20 +302,22 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
     write_json(&tx, "storm", &p.storms, |s| s.id)?;
     write_json(&tx, "subcatchment", &p.subcatchments, |s| s.id)?;
     write_json(&tx, "surface_model", &p.surface_models, |s| s.id)?;
+    write_json(&tx, "network", &p.networks, |n| n.id)?;
     tx.execute(
         "INSERT INTO operation_log(time_utc,operation,detail) VALUES(?1,?2,?3)",
         params![
             Utc::now().to_rfc3339(),
             op,
             format!(
-                "{} escenarios, {} terrenos, {} capas vectoriales, {} materiales, {} tormentas, {} subcuencas, {} modelos 2D",
+                "{} escenarios, {} terrenos, {} capas vectoriales, {} materiales, {} tormentas, {} subcuencas, {} modelos 2D, {} redes",
                 p.scenarios.len(),
                 p.terrains.len(),
                 p.vectors.len(),
                 p.materials.len(),
                 p.storms.len(),
                 p.subcatchments.len(),
-                p.surface_models.len()
+                p.surface_models.len(),
+                p.networks.len()
             )
         ],
     )
@@ -380,6 +382,7 @@ fn read_project(conn: &Connection) -> HsResult<Project> {
         storms: read_json(conn, "storm", "tormenta")?,
         subcatchments: read_json(conn, "subcatchment", "subcuenca")?,
         surface_models: read_json(conn, "surface_model", "modelo 2D")?,
+        networks: read_json(conn, "network", "red")?,
     })
 }
 

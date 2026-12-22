@@ -8,8 +8,10 @@ publish.workspace = true
 
 [dependencies]
 hs-core.workspace = true
+hs-model.workspace = true
 swmm-sys.workspace = true
 tracing.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

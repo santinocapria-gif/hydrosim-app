@@ -42,16 +42,7 @@ impl TimeSeries {
     }
 
     pub fn at(&self, t: f64) -> f64 {
-        let p = &self.points;
-        let k = p.partition_point(|q| q.0 <= t);
-        if k == 0 {
-            p[0].1
-        } else if k == p.len() {
-            p[k - 1].1
-        } else {
-            let (a, b) = (p[k - 1], p[k]);
-            a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0)
-        }
+        interpolate(&self.points, t)
     }
 
     pub fn max(&self) -> f64 {
@@ -59,6 +50,19 @@ impl TimeSeries {
             .iter()
             .map(|p| p.1)
             .fold(f64::NEG_INFINITY, f64::max)
+    }
+}
+
+/// Interpolación lineal en una tabla no vacía, constante fuera de sus extremos.
+pub(crate) fn interpolate(p: &[(f64, f64)], x: f64) -> f64 {
+    let k = p.partition_point(|q| q.0 <= x);
+    if k == 0 {
+        p[0].1
+    } else if k == p.len() {
+        p[k - 1].1
+    } else {
+        let (a, b) = (p[k - 1], p[k]);
+        a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
     }
 }
 
@@ -148,6 +152,12 @@ pub struct SurfaceModel {
     pub storm: Option<Uuid>,
     pub duration_s: f64,
     pub output_every_s: f64,
+    /// Red de drenaje acoplada (Fase 5).
+    #[serde(default)]
+    pub network: Option<Uuid>,
+    /// Paso de la red y del intercambio (s); `None` = automático.
+    #[serde(default)]
+    pub network_step_s: Option<f64>,
 }
 
 impl SurfaceModel {
@@ -162,6 +172,10 @@ impl SurfaceModel {
         check(
             positive(self.output_every_s),
             "el intervalo de salida debe ser positivo",
+        )?;
+        check(
+            self.network_step_s.is_none_or(positive),
+            "el paso de la red debe ser positivo",
         )?;
         for b in &self.boundaries {
             b.condition.validate().map_err(|e| match e {

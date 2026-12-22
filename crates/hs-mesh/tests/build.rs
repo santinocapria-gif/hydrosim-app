@@ -142,3 +142,17 @@ fn rejects_what_cannot_be_meshed() {
     geographic.crs = Some(Crs::from_epsg(4326).unwrap());
     assert!(build(&input(&geographic, 1.0)).is_err());
 }
+
+#[test]
+fn finds_the_nearest_free_cell() {
+    let mut g = hs_mesh::Grid::rectangular(6, 4, 2.0, 0.03, |_, _| 0.0);
+    let p = [5.0, 3.0];
+    let c = g.cell_near(p, 0.0).unwrap();
+    assert_eq!(g.center(c), p);
+    g.active[c] = false;
+    assert_eq!(g.cell_near(p, 0.0), None);
+    let n = g.cell_near([5.9, 3.0], 1.5).unwrap();
+    assert_eq!(g.center(n), [7.0, 3.0]);
+    assert_eq!(g.cell_near([500.0, 3.0], 3.0), None);
+    assert_eq!(g.cell_near([f64::NAN, 3.0], 3.0), None);
+}
