@@ -69,7 +69,7 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Decisión**: cada instante y cada máximo es un GeoTIFF Float32 comprimido; series en CSV. Reemplaza provisoriamente a Zarr (ADR-011).
 - **Razones**: se abren directamente en QGIS para revisar el solver, sin dependencia nueva; la app muestra un instante por vez.
 - **Límite**: hasta 1000 instantes por corrida. Leer una celda en todo el tiempo obliga a abrir todos los archivos.
-- **Revisado en Fase 6: se mantiene.** Un mapa de 1 M de celdas se lee en 16 a 21 ms y se escribe en unos 100 ms (4 núcleos). Los tres mapas de un instante se leen a la vez, en segundo plano y por adelantado. Un punto en todo el tiempo lee sólo un bloque de cada archivo. Un formato propio leería más rápido, pero duplicaría los datos o dejaría de abrirse en QGIS.
+- **Revisado en Fase 6: se mantiene.** Un mapa de 1 M de celdas se lee en 16 a 21 ms y se escribe en unos 100 ms (4 núcleos). Los tres mapas de un instante se leen a la vez, en segundo plano y por adelantado. En una corrida real de 960 000 celdas y 61 instantes (180 MB): 33 a 38 ms por instante, y 155 ms la curva completa de un punto, que lee sólo un bloque de cada archivo. Un formato propio leería más rápido, pero duplicaría los datos o dejaría de abrirse en QGIS.
 - **Revisar** si hacen falta mallas de más de 10 M de celdas o más de 1000 instantes (Fase 9).
 
 ## ADR-017 Representación de la red en SWMM

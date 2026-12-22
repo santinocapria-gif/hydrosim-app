@@ -101,6 +101,8 @@ Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en
 Los tests de render se omiten si no hay adaptador gráfico (aviso en la salida). Medición, no criterio:
 `cargo test --release -p hs-render --test scene -- --ignored --nocapture`.
 
+Prueba manual con 960 000 celdas y 61 instantes: se reproduce entera sin saltear instantes, a 2 cuadros/s dibujando por software en 4 núcleos. **Falta medirlo en una placa de video**: es el criterio de salida de la fase.
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
 - Solvers: no se declaran validados sin los casos de referencia del roadmap (lago en reposo, Ritter/Stoker, Thacker, MacDonald, EA 2D benchmarks 1–8, 8A para 1D/2D).
