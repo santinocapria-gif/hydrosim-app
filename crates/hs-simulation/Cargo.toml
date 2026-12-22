@@ -10,6 +10,7 @@ publish.workspace = true
 hs-core.workspace = true
 hs-model.workspace = true
 hs-gis.workspace = true
+hs-vector.workspace = true
 hs-terrain.workspace = true
 hs-mesh.workspace = true
 hs-surface.workspace = true

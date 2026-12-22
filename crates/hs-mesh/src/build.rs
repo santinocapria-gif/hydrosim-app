@@ -20,6 +20,7 @@ pub struct MeshInput<'a> {
     /// Polígono del dominio; `None` = todo el terreno.
     pub domain: Option<&'a Geometry>,
     pub buildings: Vec<&'a Geometry>,
+    pub crests: Vec<Crest<'a>>,
     /// Manning por índice de material.
     pub manning: Vec<f64>,
     pub default_material: u16,
@@ -32,6 +33,16 @@ pub struct MeshInput<'a> {
     pub perimeter: bool,
     /// Agrandar celdas donde el detalle no hace falta; `None` = malla uniforme.
     pub coarsen: Option<Coarsen<'a>>,
+}
+
+/// Cordón, muro o terraplén más angosto que la celda, dibujado como línea. Las
+/// celdas que cruza suben hasta su coronamiento: el promedio lo borraría. Las
+/// celdas forman una barrera sin huecos de una celda de ancho.
+#[derive(Debug, Clone, Copy)]
+pub struct Crest<'a> {
+    pub line: &'a Geometry,
+    /// Altura sobre el terreno (m); `None`: vale la cota de los vértices.
+    pub above: Option<f64>,
 }
 
 /// Qué queda a la resolución fina al agrandar celdas, además de lo que exige
@@ -58,6 +69,10 @@ pub struct MeshReport {
     pub lost_buildings: usize,
     /// Celdas del dominio sin datos de terreno.
     pub no_terrain: usize,
+    /// Celdas que subieron hasta el coronamiento de una línea.
+    pub raised: usize,
+    /// Líneas dentro del dominio que quedan enteras por debajo del terreno.
+    pub buried_crests: usize,
     /// Área de techo cuya lluvia no llega a ninguna celda (m²).
     pub lost_roof_m2: f64,
     /// Caras por condición de borde; la última es el resto del contorno.
@@ -222,6 +237,8 @@ pub fn build(m: &MeshInput) -> HsResult<(Grid, MeshReport)> {
             })
             .sum();
 
+    let crests = raise(&mut g, m, &mut report);
+
     // Edificios: bloquean las celdas que ocupan en al menos la mitad.
     let mut cover = vec![0u16; n];
     let mut touched = Vec::with_capacity(m.buildings.len());
@@ -295,14 +312,89 @@ pub fn build(m: &MeshInput) -> HsResult<(Grid, MeshReport)> {
     }
     report.uniform = g.active_cells();
     if let Some(m) = &m.coarsen {
-        g = coarsen(&g, m)?;
+        g = coarsen(&g, m, &crests)?;
     }
     report.active = g.active_cells();
     g.validate()?;
     Ok((g, report))
 }
 
-fn coarsen(g: &Grid, m: &Coarsen) -> HsResult<Grid> {
+/// Celdas que cruza una línea, en orden, y el mayor valor de `z` en cada una.
+/// Quedan las justas para que no haya paso de un lado al otro: el agua sólo
+/// cruza por los lados de las celdas, así que alcanza con que se toquen en
+/// diagonal.
+fn trace(
+    line: &[Vertex],
+    closed: bool,
+    (origin, dx): ([f64; 2], f64),
+    z: impl Fn([f64; 2], f64) -> Option<f64>,
+) -> Vec<([i64; 2], Option<f64>)> {
+    let mut path: Vec<([i64; 2], Option<f64>)> = Vec::new();
+    let next = |k: usize| line[(k + 1) % line.len()];
+    let count = line.len() - usize::from(!closed);
+    for (k, a) in line.iter().enumerate().take(count) {
+        let b = next(k);
+        let steps = (dist([a[0], a[1]], [b[0], b[1]]) / dx * 16.0)
+            .ceil()
+            .max(1.0) as usize;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let at = |k: usize| a[k] + t * (b[k] - a[k]);
+            let p = [at(0), at(1)];
+            let cell = [
+                ((p[0] - origin[0]) / dx).floor() as i64,
+                ((origin[1] - p[1]) / dx).floor() as i64,
+            ];
+            let z = z(p, at(2));
+            if let Some(last) = path.last_mut()
+                && last.0 == cell
+            {
+                last.1 = [last.1, z].into_iter().flatten().reduce(f64::max);
+                continue;
+            }
+            let touches = |q: &[i64; 2]| q.iter().zip(cell).all(|(q, c)| (q - c).abs() <= 1);
+            if path.len() >= 2 && touches(&path[path.len() - 2].0) {
+                path.pop();
+            }
+            path.push((cell, z));
+        }
+    }
+    path
+}
+
+/// Sube las celdas que cruzan las líneas. Devuelve cuáles son.
+fn raise(g: &mut Grid, m: &MeshInput, report: &mut MeshReport) -> Vec<usize> {
+    let mut crossed = std::collections::BTreeSet::new();
+    for crest in &m.crests {
+        let lines: Vec<(&[Vertex], bool)> = match crest.line {
+            Geometry::Point(_) => continue,
+            Geometry::LineString(v) => vec![(v, false)],
+            Geometry::Polygon { .. } => rings(crest.line).into_iter().map(|r| (r, true)).collect(),
+        };
+        let top = |p: [f64; 2], z: f64| match crest.above {
+            None => Some(z),
+            Some(h) => m.dem.sample_bilinear(p[0], p[1]).map(|z| z + h),
+        };
+        let (mut inside, mut higher) = (false, false);
+        for (line, closed) in lines.into_iter().filter(|l| l.0.len() >= 2) {
+            for (cell, z) in trace(line, closed, (g.origin, g.dx), top) {
+                let c = g.cell_at(cell[0], cell[1]).filter(|c| g.active[*c]);
+                let (Some(c), Some(z)) = (c, z) else { continue };
+                inside = true;
+                if z > g.z[c] {
+                    g.z[c] = z;
+                    higher = true;
+                    crossed.insert(c);
+                }
+            }
+        }
+        report.buried_crests += usize::from(inside && !higher);
+    }
+    report.raised = crossed.len();
+    crossed.into_iter().collect()
+}
+
+fn coarsen(g: &Grid, m: &Coarsen, crests: &[usize]) -> HsResult<Grid> {
     if m.levels > MAX_LEVEL {
         return bad("las celdas pueden ser a lo sumo 8 veces más grandes que las finas");
     }
@@ -310,6 +402,9 @@ fn coarsen(g: &Grid, m: &Coarsen) -> HsResult<Grid> {
         return bad("el desnivel que se puede perder debe ser positivo o cero");
     }
     let mut detail = vec![false; g.len()];
+    for c in crests {
+        detail[*c] = true;
+    }
     for p in &m.detail {
         fill(p, g.origin, g.dx, (g.nx, g.ny), |i, j| {
             detail[j * g.nx + i] = true;

@@ -15,8 +15,8 @@ use hs_gis::Raster;
 use hs_mesh::{Grid, Side};
 use hs_model::Project;
 use hs_model::surface::{
-    BoundaryCondition, BoundaryLine, Coarsening, Equations, FeatureRef, MaterialZone, RatingCurve,
-    SurfaceModel, TimeSeries,
+    BoundaryCondition, BoundaryLine, Coarsening, CrestLines, Equations, FeatureRef, MaterialZone,
+    RatingCurve, SurfaceModel, TimeSeries,
 };
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_post::map::Scale;
@@ -573,6 +573,7 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 network_step_s: None,
                 equations: Equations::Full,
                 coarsening: None,
+                crests: vec![],
             });
             *sel = n;
             changed = true;
@@ -669,6 +670,69 @@ fn coarsening(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
     });
 }
 
+/// Líneas de quiebre que levantan las celdas que cruzan.
+fn crests(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
+    ui.vertical(|ui| {
+        let mut any = false;
+        for v in &p.vectors {
+            let lines = || {
+                v.features.iter().filter(|f| {
+                    f.class == FeatureClass::Breakline && !matches!(f.geometry, Geometry::Point(_))
+                })
+            };
+            let n = lines().count();
+            let at = m.crests.iter().position(|c| c.layer == v.id);
+            if n == 0 && at.is_none() {
+                continue;
+            }
+            any = true;
+            let leveled = n > 0 && lines().all(|f| f.has_z);
+            ui.horizontal(|ui| {
+                let mut on = at.is_some();
+                if ui.checkbox(&mut on, format!("{} ({n})", v.name)).changed() {
+                    m.crests.retain(|c| c.layer != v.id);
+                    if on {
+                        m.crests.push(CrestLines {
+                            layer: v.id,
+                            height_m: (!leveled).then_some(0.15),
+                        });
+                    }
+                }
+                let Some(c) = m.crests.iter_mut().find(|c| c.layer == v.id) else {
+                    return;
+                };
+                let mut own = c.height_m.is_none();
+                let before = own;
+                let items = [
+                    (true, "cota de la línea"),
+                    (false, "altura sobre el terreno"),
+                ]
+                .map(|(k, t)| (k, t.to_string()));
+                combo(ui, ("crest", m.id, v.id), &mut own, &items);
+                if own != before {
+                    c.height_m = (!own).then_some(0.15);
+                }
+                if let Some(h) = &mut c.height_m {
+                    ui.add(
+                        egui::DragValue::new(h)
+                            .range(0.01..=100.0)
+                            .speed(0.01)
+                            .suffix(" m"),
+                    );
+                }
+                if own && !leveled {
+                    ui.colored_label(theme::WARN, "hay líneas sin cota");
+                }
+            });
+        }
+        ui.label(muted(if any {
+            "Ocupan una celda de ancho, sin huecos. El agua pasa por encima si supera su altura."
+        } else {
+            "No hay capas con líneas de clase Línea de quiebre."
+        }));
+    });
+}
+
 /// Devuelve si se pidió eliminar el modelo.
 fn editor(
     ui: &mut egui::Ui,
@@ -762,6 +826,10 @@ fn editor(
                     ui.label(muted("No hay capas con edificios."));
                 }
             });
+            ui.end_row();
+
+            ui.label("Cordones y muros");
+            crests(ui, p, m);
             ui.end_row();
 
             ui.label("Material base");
@@ -1200,6 +1268,12 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
             thousands(r.active as f64),
             thousands(r.blocked as f64)
         ));
+        if r.raised > 0 {
+            ui.label(format!(
+                "{} levantadas por cordones y muros",
+                thousands(r.raised as f64)
+            ));
+        }
         if v.data.grid.blocks.is_some() {
             ui.label(muted(format!(
                 "Con todas del tamaño más chico serían {}.",

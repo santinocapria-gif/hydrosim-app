@@ -306,3 +306,73 @@ fn larger_cells_where_detail_is_not_needed() {
     p.surface_models[0].equations = Equations::LocalInertial;
     assert!(p.surface_models[0].validate().is_err());
 }
+
+/// Un muro dibujado como línea retiene el agua aunque sea más angosto que la
+/// celda, también con celdas grandes alrededor.
+#[test]
+fn a_breakline_holds_water_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    p.surface_models[0].cell_size = 1.0;
+    let (layer, crs) = (p.vectors[0].id, p.vectors[0].crs_wkt.clone());
+    let line = Geometry::LineString(vec![
+        [common::X0 + 60.4, common::Y0, 0.0],
+        [common::X0 + 62.7, common::Y0 + 40.0, 0.0],
+    ]);
+    let mut v = VectorLayer::new("Muros", p.vectors[0].crs_label.clone(), crs);
+    v.push(FeatureClass::Breakline, String::new(), line, false);
+    let walls = v.id;
+    p.vectors.push(v);
+    let go = |p: &hs_model::Project, name: &str| {
+        let job = Job::new(d.path().into(), p, id).unwrap();
+        let out = runs_dir(d.path()).join(name);
+        run(&job, &out, |_, _| {}, |_| {}).unwrap()
+    };
+    let open = go(&p, "sin");
+    p.surface_models[0].crests = vec![CrestLines {
+        layer: walls,
+        height_m: Some(0.4),
+    }];
+    let held = go(&p, "con");
+    // Lo que cae al oeste del muro no sale; el muro tiene 40 cm y no rebalsa.
+    assert!(held.warnings.is_empty(), "{:?}", held.warnings);
+    assert!(held.balance.outflow < 0.35 * open.balance.outflow);
+    assert!(held.balance.relative_error.abs() < 1e-11);
+    p.surface_models[0].coarsening = Some(Coarsening {
+        levels: 1,
+        relief_m: 0.05,
+    });
+    let mixed = go(&p, "mixta");
+    assert!(mixed.active_cells < held.active_cells);
+    let ratio = mixed.balance.outflow / held.balance.outflow;
+    assert!((ratio - 1.0).abs() < 0.02, "{ratio}");
+
+    // Sin altura hace falta la cota de la línea, y esta no la tiene.
+    p.surface_models[0].crests[0].height_m = None;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let e = prepare(&job).err().unwrap().to_string();
+    assert!(e.contains("sin cota"), "{e}");
+    p.vectors[1].features[0].has_z = true;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let w = prepare(&job).unwrap().warnings;
+    assert!(
+        w.iter().any(|w| w.contains("por debajo del terreno")),
+        "{w:?}"
+    );
+    // Una capa sin líneas de quiebre no agrega nada.
+    p.surface_models[0].crests[0].layer = layer;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let w = prepare(&job).unwrap().warnings;
+    assert!(w.iter().any(|w| w.contains("no tiene líneas")), "{w:?}");
+}
+
+#[test]
+fn warns_when_a_street_is_only_a_few_cells_wide() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    p.surface_models[0].cell_size = 4.0;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let w = prepare(&job).unwrap().warnings;
+    // 80 × 10 m: el doble del área sobre el perímetro.
+    assert!(w.iter().any(|w| w.contains("mide 8.9 m")), "{w:?}");
+}

@@ -94,6 +94,7 @@ pub fn monai() -> Result<Outcome> {
         cell_size: 0.014,
         domain: None,
         buildings: vec![],
+        crests: vec![],
         manning: vec![0.0025],
         default_material: 0,
         zones: vec![],

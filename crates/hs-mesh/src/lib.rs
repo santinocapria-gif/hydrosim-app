@@ -6,5 +6,5 @@ mod build;
 mod grid;
 
 pub use blocks::{BLOCK, Blocks, MAX_LEVEL, SIDE};
-pub use build::{Coarsen, MAX_CELLS, MeshInput, MeshReport, build};
+pub use build::{Coarsen, Crest, MAX_CELLS, MeshInput, MeshReport, build};
 pub use grid::{BoundaryFace, Grid, Side};

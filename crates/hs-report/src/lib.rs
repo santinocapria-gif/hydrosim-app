@@ -11,7 +11,7 @@ use chrono::{Datelike, Timelike};
 use hs_core::{HsError, HsResult};
 use hs_model::Project;
 use hs_model::surface::{BoundaryCondition, SurfaceModel};
-use hs_model::vector::FeatureClass;
+use hs_model::vector::{FeatureClass, VectorLayer};
 use hs_post::chart::{self, Line};
 use hs_post::map::{self, Map, Overlay, Scale};
 use hs_post::{Hazard, When, num};
@@ -236,6 +236,17 @@ impl Report<'_> {
                     num(c.relief_m, 2),
                     num(n as f64, 0)
                 ),
+            ));
+        }
+        for c in &m.crests {
+            let name = self.project.vectors.iter().find(|v| v.id == c.layer);
+            let name = name.map_or("(capa eliminada)", |v| &v.name);
+            out.push(row(
+                "Cordones y muros",
+                match c.height_m {
+                    Some(h) => format!("{name}: {} m sobre el terreno", num(h, 2)),
+                    None => format!("{name}: con la cota de sus líneas"),
+                },
             ));
         }
         out.push(row("Ecuaciones", s.equations.label()));
@@ -692,9 +703,15 @@ impl Report<'_> {
              paredes ni presión no hidrostática."
                 .to_string(),
             format!(
-                "Cada celda de {} m tiene una sola cota. Cordones, muros y pasos más angostos que \
-                 una celda no aparecen salvo que el terreno ya los incluya.",
-                num(s.cell_size, 2)
+                "Cada celda de {} m tiene una sola cota. {}",
+                num(s.cell_size, 2),
+                if m.crests.is_empty() {
+                    "Cordones, muros y pasos más angostos que una celda no aparecen salvo que el \
+                     terreno ya los incluya."
+                } else {
+                    "Los cordones y muros dibujados como líneas de quiebre ocupan una celda de \
+                     ancho; los demás, y los pasos más angostos que una celda, no aparecen."
+                }
             ),
             "Los valores de Manning e infiltración son datos de entrada. El programa no comprueba \
              que estén calibrados con mediciones."
@@ -736,12 +753,16 @@ impl Report<'_> {
                     .into(),
             );
         }
-        if self.project.vectors.iter().any(|v| {
-            v.features
-                .iter()
-                .any(|f| f.class == FeatureClass::Breakline)
-        }) {
-            out.push("Las líneas de quiebre del plano no intervienen en la malla.".into());
+        let unused = |v: &&VectorLayer| {
+            v.count(FeatureClass::Breakline) > 0 && !m.crests.iter().any(|c| c.layer == v.id)
+        };
+        let names: Vec<_> = self.project.vectors.iter().filter(unused).collect();
+        if !names.is_empty() {
+            let names: Vec<&str> = names.iter().map(|v| v.name.as_str()).collect();
+            out.push(format!(
+                "Las líneas de quiebre de {} no intervienen en la malla.",
+                names.join(", ")
+            ));
         }
         out.push(
             "La validación del programa, con los casos que cumple y los que no, está en su \

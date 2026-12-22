@@ -250,6 +250,17 @@ impl Coarsening {
     }
 }
 
+/// Líneas de quiebre de una capa que contienen el agua: cordones, muros y
+/// terraplenes más angostos que la celda. Las celdas que cruzan suben hasta su
+/// coronamiento.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CrestLines {
+    /// Se usan sus líneas y contornos de clase [`FeatureClass::Breakline`].
+    pub layer: Uuid,
+    /// Altura sobre el terreno (m); `None`: vale la cota de los vértices.
+    pub height_m: Option<f64>,
+}
+
 /// Modelo de superficie 2D: qué se discretiza y cómo se corre.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceModel {
@@ -282,6 +293,8 @@ pub struct SurfaceModel {
     /// `None`: todas las celdas del mismo tamaño.
     #[serde(default)]
     pub coarsening: Option<Coarsening>,
+    #[serde(default)]
+    pub crests: Vec<CrestLines>,
 }
 
 impl SurfaceModel {
@@ -308,6 +321,12 @@ impl SurfaceModel {
                 "la inercial local necesita todas las celdas del mismo tamaño",
             )?;
         }
+        check(
+            self.crests
+                .iter()
+                .all(|c| c.height_m.is_none_or(|h| positive(h) && h <= 100.0)),
+            "la altura de cordones y muros debe ser positiva y de hasta 100 m",
+        )?;
         for b in &self.boundaries {
             b.condition.validate().map_err(|e| match e {
                 HsError::InvalidInput(m) => {

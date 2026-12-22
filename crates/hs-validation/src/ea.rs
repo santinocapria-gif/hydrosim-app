@@ -56,6 +56,7 @@ impl Setup {
             cell_size: dx,
             domain: self.domain.as_ref(),
             buildings: vec![],
+            crests: vec![],
             manning: vec![manning],
             default_material: 0,
             zones: vec![],

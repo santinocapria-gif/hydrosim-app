@@ -72,6 +72,7 @@ pub fn merewether() -> Result<Outcome> {
             cell_size: dx,
             domain: None,
             buildings: houses.iter().collect(),
+            crests: vec![],
             manning: vec![0.04, 0.02],
             default_material: 0,
             zones: vec![(vec![&road], 1)],

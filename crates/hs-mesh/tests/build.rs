@@ -1,5 +1,5 @@
 use hs_gis::{Crs, GeoTransform, Raster};
-use hs_mesh::{Coarsen, MeshInput, Side, build};
+use hs_mesh::{Coarsen, Crest, MeshInput, Side, build};
 use hs_model::vector::Geometry;
 
 /// 20 × 10 píxeles de 1 m, cota = x + 100·y relativa a la esquina sudoeste.
@@ -30,6 +30,7 @@ fn input(dem: &Raster, cell_size: f64) -> MeshInput<'_> {
         cell_size,
         domain: None,
         buildings: vec![],
+        crests: vec![],
         manning: vec![0.03, 0.1],
         default_material: 0,
         zones: vec![],
@@ -183,4 +184,116 @@ fn detail_zones_and_network_points_stay_fine() {
     assert_eq!(size(200.0, 60.0), 4.0);
     m.coarsen.as_mut().unwrap().levels = 4;
     assert!(build(&m).is_err());
+}
+
+fn flat(nx: usize, ny: usize) -> Raster {
+    let geo = GeoTransform::north_up(5_000_000.0, 6_000_000.0 + ny as f64, 1.0);
+    let crs = Some(Crs::from_epsg(5347).unwrap());
+    Raster::new(nx, ny, geo, crs, vec![1.0; nx * ny]).unwrap()
+}
+
+fn line(v: &[[f64; 3]]) -> Geometry {
+    Geometry::LineString(
+        v.iter()
+            .map(|p| [5_000_000.0 + p[0], 6_000_000.0 + p[1], p[2]])
+            .collect(),
+    )
+}
+
+/// Celdas a las que llega el agua desde `from` sin pasar por encima de `top`.
+fn reached(g: &hs_mesh::Grid, from: usize, top: f64) -> Vec<bool> {
+    let mut seen = vec![false; g.len()];
+    let mut todo = vec![from];
+    while let Some(c) = todo.pop() {
+        if seen[c] || g.z[c] >= top {
+            continue;
+        }
+        seen[c] = true;
+        for s in [Side::North, Side::East, Side::South, Side::West] {
+            todo.extend(g.beside(c, s).into_iter().flatten());
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_crest_line_is_a_barrier_without_gaps() {
+    let d = flat(40, 30);
+    // Quebrada, a cualquier ángulo, con vértices que caen en bordes de celda.
+    let wall = line(&[
+        [-3.0, 4.3, 2.5],
+        [11.0, 13.0, 2.5],
+        [11.2, 20.7, 2.5],
+        [30.0, 21.0, 2.5],
+        [45.0, 2.0, 2.5],
+    ]);
+    let mut m = input(&d, 1.0);
+    m.crests = vec![Crest {
+        line: &wall,
+        above: None,
+    }];
+    let (g, r) = build(&m).unwrap();
+    let raised: Vec<usize> = (0..g.len()).filter(|c| g.z[*c] > 1.0).collect();
+    assert_eq!(raised.len(), r.raised);
+    assert!(raised.iter().all(|c| g.z[*c] == 2.5));
+    // Una celda de ancho: no más de las que hacen falta.
+    assert!((40..=60).contains(&r.raised), "{}", r.raised);
+    let seen = reached(&g, g.cell_at(0, 0).unwrap(), 2.0);
+    assert!(!seen[g.cell_at(20, 29).unwrap()], "hay un hueco");
+    assert!(seen[g.cell_at(20, 0).unwrap()]);
+}
+
+#[test]
+fn a_crest_can_be_given_by_its_height_and_never_lowers_the_terrain() {
+    let d = dem();
+    let wall = line(&[[5.0, 5.5, 0.0], [14.9, 5.5, 0.0]]);
+    let mut m = input(&d, 1.0);
+    m.crests = vec![Crest {
+        line: &wall,
+        above: Some(0.15),
+    }];
+    let (plain, _) = build(&input(&d, 1.0)).unwrap();
+    let (g, r) = build(&m).unwrap();
+    assert_eq!((r.raised, r.buried_crests), (10, 0));
+    for c in 0..g.len() {
+        let up = g.z[c] - plain.z[c];
+        // El coronamiento es el mayor de la celda: el terreno sube 1 por metro.
+        assert!(up == 0.0 || (0.15..0.66).contains(&up), "{up}");
+    }
+    // Con cota 0 en un terreno a 550: no cambia nada, y se avisa.
+    m.crests[0].above = None;
+    let (g, r) = build(&m).unwrap();
+    assert_eq!((r.raised, r.buried_crests), (0, 1));
+    assert_eq!(g.z, plain.z);
+}
+
+#[test]
+fn a_closed_crest_encloses_and_stays_fine_when_cells_grow() {
+    let d = flat(256, 256);
+    let mut plot = rect(20.3, 20.3, 43.8, 41.2);
+    if let Geometry::Polygon { exterior, .. } = &mut plot {
+        exterior.iter_mut().for_each(|v| v[2] = 3.0);
+    }
+    let mut m = input(&d, 1.0);
+    m.crests = vec![Crest {
+        line: &plot,
+        above: None,
+    }];
+    m.coarsen = Some(Coarsen {
+        levels: 2,
+        relief: 0.05,
+        detail: vec![],
+        points: vec![],
+    });
+    let (g, r) = build(&m).unwrap();
+    assert!(r.raised > 0 && r.active * 4 < r.uniform);
+    for c in (0..g.len()).filter(|c| g.active[*c] && g.z[*c] > 1.0) {
+        assert_eq!((g.z[c], g.size(c)), (3.0, 1.0));
+    }
+    let at = |x: f64, y: f64| {
+        g.cell_near([5_000_000.0 + x, 6_000_000.0 + y], 0.0)
+            .unwrap()
+    };
+    let seen = reached(&g, at(1.0, 1.0), 2.0);
+    assert!(!seen[at(32.0, 32.0)] && seen[at(250.0, 250.0)]);
 }

@@ -305,6 +305,7 @@ fn surface_project() -> Project {
         network_step_s: None,
         equations: Equations::LocalInertial,
         coarsening: None,
+        crests: vec![],
     });
     p.terrains.push(terrain);
     let mut n = Network::new("Pluvial", "EPSG:5347".into(), "wkt".into());

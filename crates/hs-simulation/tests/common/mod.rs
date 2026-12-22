@@ -105,6 +105,7 @@ pub fn project(root: &std::path::Path) -> (Project, Uuid) {
         network_step_s: None,
         equations: Default::default(),
         coarsening: None,
+        crests: vec![],
     });
     p.terrains.push(terrain);
     p.vectors.push(v);
