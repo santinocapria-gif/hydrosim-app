@@ -721,7 +721,7 @@ impl Solver {
         let nx = self.g.nx;
         let rows = rows_per_task(nx);
         let k = dt / self.g.dx;
-        let (fx, fy, u) = (&self.fx, &self.fy, &self.u);
+        let (fx, fy, u, active) = (&self.fx, &self.fy, &self.u, &self.g.active);
         let drained: u64 = self
             .supply
             .par_chunks_mut(nx)
@@ -731,6 +731,12 @@ impl Solver {
                 let mut n = 0;
                 for (i, s) in row.iter_mut().enumerate() {
                     let c = j * nx + i;
+                    // Lo que "sale" de una celda fuera del dominio es agua que
+                    // entra por el borde: no se limita.
+                    if !active[c] {
+                        *s = 1.0;
+                        continue;
+                    }
                     let x = j * (nx + 1) + i;
                     let out = k
                         * (fx[x + 1].mass.max(0.0) - fx[x].mass.min(0.0)
@@ -753,7 +759,7 @@ impl Solver {
         let supply = &self.supply;
         let scale = |f: &mut Flux, a: Option<usize>, b: Option<usize>| {
             let donor = if f.mass > 0.0 { a } else { b };
-            // Sin donante es una entrada por el borde: no se limita.
+            // Sin donante es una entrada por el borde de la malla.
             let s = donor.map_or(1.0, |c| supply[c]);
             f.mass *= s;
             f.tangential *= s;
