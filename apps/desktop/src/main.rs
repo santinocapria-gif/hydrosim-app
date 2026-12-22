@@ -11,6 +11,7 @@ mod app;
 mod hydro_ui;
 mod network_ui;
 mod playback;
+mod post_ui;
 mod surface_ui;
 mod terrain_ui;
 mod theme;

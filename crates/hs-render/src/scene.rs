@@ -10,7 +10,7 @@ use crate::terrain_mesh::TerrainVertex;
 use crate::{LocalFrame, OrbitCamera, TerrainMesh};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use hs_core::HsResult;
+use hs_core::{HsError, HsResult};
 use wgpu::util::DeviceExt;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -594,9 +594,54 @@ impl Scene {
         }
     }
 
-    /// Textura de color actual (pruebas y exportación de imágenes).
-    pub fn color_texture(&self) -> Option<&wgpu::Texture> {
-        self.target.as_ref().map(|t| &t.color)
+    /// Última imagen dibujada, RGBA sin relleno entre filas. Espera a la placa.
+    pub fn read_pixels(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> HsResult<([u32; 2], Vec<u8>)> {
+        let fail = |e: &dyn std::fmt::Display| HsError::Engine(format!("lectura de imagen: {e}"));
+        let t = self
+            .target
+            .as_ref()
+            .ok_or_else(|| fail(&"no hay nada dibujado"))?;
+        let (w, h) = t.size;
+        // wgpu exige filas múltiplo de 256 bytes.
+        let row = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene readback"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            t.color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            t.color.size(),
+        );
+        queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r)));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| fail(&e))?;
+        rx.recv().map_err(|e| fail(&e))?.map_err(|e| fail(&e))?;
+        let data = buffer.slice(..).get_mapped_range().map_err(|e| fail(&e))?;
+        let mut out = Vec::with_capacity(4 * w as usize * h as usize);
+        for r in data.chunks_exact(row as usize) {
+            out.extend_from_slice(&r[..4 * w as usize]);
+        }
+        Ok(([w, h], out))
     }
 }
 

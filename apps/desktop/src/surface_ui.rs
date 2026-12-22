@@ -5,6 +5,7 @@
 
 use crate::app::{AppState, Level};
 use crate::hydro_ui::{dirty, material_combo, muted, nice_step, unit_drag};
+use crate::post_ui::Tab;
 use crate::terrain_ui::{MapXform, active_raster};
 use crate::theme;
 use crate::vector_ui::{push_segment, selected_refs};
@@ -18,10 +19,11 @@ use hs_model::surface::{
     SurfaceModel, TimeSeries,
 };
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
+use hs_post::map::Scale;
 use hs_render::colormap::{WATER, sample};
 use hs_simulation::results::new_run_dir;
 use hs_simulation::{Field, Frames, Job, Prepared, Progress, Run, list_runs, prepare};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use uuid::Uuid;
 
@@ -38,16 +40,22 @@ enum Kind {
     MaxSpeed,
     MaxDepthSpeed,
     Arrival,
+    /// Clase de peligrosidad.
+    Hazard,
+    /// Tirante máximo de la corrida elegida en Comparación menos el de ésta.
+    Difference,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Depth,
         Self::Speed,
         Self::MaxDepth,
         Self::MaxSpeed,
         Self::MaxDepthSpeed,
         Self::Arrival,
+        Self::Hazard,
+        Self::Difference,
     ];
 
     /// Nombre, unidad y factor desde SI.
@@ -59,6 +67,8 @@ impl Kind {
             Self::MaxSpeed => ("Velocidad máxima", "m/s", 1.0),
             Self::MaxDepthSpeed => ("Máximo de tirante × velocidad", "m²/s", 1.0),
             Self::Arrival => ("Llegada del agua", "min", 1.0 / MIN),
+            Self::Hazard => ("Peligrosidad", "", 1.0),
+            Self::Difference => ("Diferencia de tirante máximo", "m", 1.0),
         }
     }
 
@@ -76,11 +86,17 @@ struct Map {
     depth: Option<Raster>,
     /// Tope de la escala.
     top: f64,
+    /// Escala por clases en vez de continua.
+    classes: Option<Scale>,
 }
 
 impl Map {
     fn wet(&self, k: usize, min_depth: f64) -> Option<f64> {
         let v = self.value.data[k];
+        if self.classes.is_some() {
+            // Ya trae sólo lo que se muestra.
+            return (!v.is_nan()).then_some(v as f64);
+        }
         let d = self.depth.as_ref().map_or(v, |d| d.data[k]);
         (!v.is_nan() && d as f64 >= min_depth).then_some(v as f64)
     }
@@ -127,8 +143,6 @@ pub(crate) struct SurfaceUi {
     tex: Option<(MapKey, [f64; 2], TextureHandle)>,
     series: Option<(PathBuf, Vec<String>, Vec<Vec<f64>>)>,
     curve: usize,
-    /// Resultados de la red en vez de los de la superficie.
-    network_results: bool,
 }
 
 impl Default for SurfaceUi {
@@ -151,7 +165,6 @@ impl Default for SurfaceUi {
             tex: None,
             series: None,
             curve: 0,
-            network_results: false,
         }
     }
 }
@@ -178,6 +191,32 @@ pub(crate) fn live_frames(app: &AppState) -> Option<Frames> {
     let r = app.surface.run.as_ref().filter(|r| !r.cancelled)?;
     let saved = r.progress.map_or(0, |p| p.saved);
     (saved > 0).then(|| Frames::live(&r.dir, &r.model, saved))
+}
+
+/// La otra corrida de la comparación cambió.
+pub(crate) fn forget_difference(app: &mut AppState) {
+    let s = &mut app.surface;
+    if s.map.as_ref().is_some_and(|m| m.key.1 == Kind::Difference) {
+        s.map = None;
+        s.tex = None;
+    }
+    if s.map_job
+        .as_ref()
+        .is_some_and(|m| m.0.1 == Kind::Difference)
+    {
+        s.map_job = None;
+    }
+    s.map_failed = None;
+}
+
+/// Muestra en la vista 2D la diferencia con la otra corrida.
+pub(crate) fn show_difference(app: &mut AppState) {
+    app.surface.kind = Kind::Difference;
+    app.surface.show_map = true;
+}
+
+pub(crate) fn runs(app: &AppState) -> &[Run] {
+    app.surface.runs.as_deref().unwrap_or(&[])
 }
 
 /// Corrida elegida en Resultados.
@@ -345,14 +384,24 @@ fn poll_map(app: &mut AppState, ctx: &egui::Context) {
     if !s.show_map || s.map_job.is_some() {
         return;
     }
-    let key = (run.dir.clone(), s.kind, 0);
+    // Diferencia y peligrosidad dependen también del tirante mínimo.
+    let extra = match s.kind {
+        Kind::Hazard | Kind::Difference => (1e4 * s.min_depth).round() as usize,
+        _ => 0,
+    };
+    let other = match (s.kind, app.post.other()) {
+        (Kind::Difference, None) => return,
+        (Kind::Difference, o) => o.cloned(),
+        _ => None,
+    };
+    let key = (run.dir.clone(), s.kind, extra);
     if s.map.as_ref().is_some_and(|m| m.key == key) || s.map_failed.as_ref() == Some(&key) {
         return;
     }
     let (run, k, min_depth) = (run.clone(), key.clone(), s.min_depth);
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(load_map(&run, k, min_depth).map_err(|e| e.to_string()));
+        let _ = tx.send(load_map(&run, other.as_deref(), k, min_depth).map_err(|e| e.to_string()));
     });
     s.map_job = Some((key, rx));
 }
@@ -392,11 +441,38 @@ fn frame_map(app: &mut AppState) {
         value: raster(&|c| if speed { c[1].hypot(c[2]) } else { c[0] }),
         depth: speed.then(|| raster(&|c| c[0])),
         top,
+        classes: None,
     });
 }
 
-fn load_map(run: &Run, key: MapKey, min_depth: f64) -> hs_core::HsResult<Map> {
+fn load_map(
+    run: &Run,
+    other: Option<&Path>,
+    key: MapKey,
+    min_depth: f64,
+) -> hs_core::HsResult<Map> {
+    let classes = |value, scale| Map {
+        value,
+        depth: None,
+        key: key.clone(),
+        top: 0.0,
+        classes: Some(scale),
+    };
     let field = match key.1 {
+        Kind::Hazard => {
+            let (mut value, class) = hs_post::hazard_map(run, min_depth)?;
+            for (v, c) in value.data.iter_mut().zip(class) {
+                *v = c.map_or(f32::NAN, |c| c as u8 as f32);
+            }
+            return Ok(classes(value, Scale::hazard()));
+        }
+        Kind::Difference => {
+            let other = other.ok_or_else(|| {
+                hs_core::HsError::InvalidInput("falta elegir la otra corrida".into())
+            })?;
+            let c = hs_post::compare(run, &Run::open(other)?, min_depth)?;
+            return Ok(classes(c.difference, Scale::difference()));
+        }
         Kind::MaxDepth | Kind::Depth => Field::MaxDepth,
         Kind::MaxSpeed | Kind::Speed => Field::MaxSpeed,
         Kind::MaxDepthSpeed => Field::MaxDepthSpeed,
@@ -409,6 +485,7 @@ fn load_map(run: &Run, key: MapKey, min_depth: f64) -> hs_core::HsResult<Map> {
             .transpose()?,
         key,
         top: 0.0,
+        classes: None,
     };
     Ok(with_top(m, min_depth))
 }
@@ -1108,9 +1185,7 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
     let s = &mut app.surface;
     let runs = s.runs.as_deref().unwrap_or(&[]);
     if runs.is_empty() {
-        ui.label(muted(
-            "Sin corridas. Superficie 2D > Simular. (Informes: Fase 8.)",
-        ));
+        ui.label(muted("Sin corridas. Superficie 2D > Simular."));
         return;
     }
     s.shown = s.shown.min(runs.len() - 1);
@@ -1138,12 +1213,20 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let sm = &run.summary;
-    if let Some(n) = &sm.network {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut s.network_results, false, "Superficie");
-            ui.selectable_value(&mut s.network_results, true, format!("Red: {}", n.name));
-        });
-        if s.network_results {
+    ui.horizontal_wrapped(|ui| {
+        let tab = &mut app.post.tab;
+        ui.selectable_value(tab, Tab::Surface, "Superficie");
+        if let Some(n) = &sm.network {
+            ui.selectable_value(tab, Tab::Network, format!("Red: {}", n.name));
+        } else if *tab == Tab::Network {
+            *tab = Tab::Surface;
+        }
+        ui.selectable_value(tab, Tab::Sections, "Secciones");
+        ui.selectable_value(tab, Tab::Compare, "Comparación");
+        ui.selectable_value(tab, Tab::Export, "Informe y exportación");
+    });
+    match (app.post.tab, &sm.network) {
+        (Tab::Network, Some(n)) => {
             ui.separator();
             let height = ui.available_height();
             egui::ScrollArea::both()
@@ -1154,6 +1237,12 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
                 });
             return;
         }
+        (Tab::Sections | Tab::Compare | Tab::Export, _) => {
+            ui.separator();
+            crate::post_ui::panel(app, ui);
+            return;
+        }
+        _ => {}
     }
     if s.series.as_ref().is_none_or(|x| x.0 != run.dir) {
         let (h, c) = run.series().unwrap_or_default();
@@ -1372,6 +1461,10 @@ pub(crate) fn value_at(app: &AppState, p: [f64; 2]) -> Option<String> {
     }
     let (name, unit, f) = m.key.1.label();
     let v = m.wet(l as usize * r.width + c as usize, s.min_depth)?;
+    if m.key.1 == Kind::Hazard {
+        let scale = m.classes.as_ref()?;
+        return Some(scale.labels[scale.class(v) as usize].clone());
+    }
     Some(format!("{name} {:.3} {unit}", v * f))
 }
 
@@ -1434,7 +1527,10 @@ fn map_image(m: &Map, min_depth: f64) -> ColorImage {
         let q = (k / r.width / step) * w + (k % r.width) / step;
         if v > best[q] {
             best[q] = v;
-            let c = sample(&WATER, (v / m.top.max(1e-12)) as f32).map(|c| (c * 255.0) as u8);
+            let c = match &m.classes {
+                Some(s) => s.colors[s.class(v) as usize],
+                None => sample(&WATER, (v / m.top.max(1e-12)) as f32).map(|c| (c * 255.0) as u8),
+            };
             px[q] = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 225);
         }
     }
@@ -1449,6 +1545,10 @@ pub(crate) fn map_visible(app: &AppState) -> bool {
 pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::Rect) {
     let Some(m) = visible_map(app) else { return };
     let (kind, top) = (m.key.1, m.top);
+    if let Some(s) = &m.classes {
+        class_legend(painter, view, kind.label().0, s);
+        return;
+    }
     let time = app.playback.frame_time(m.key.2).filter(|_| kind.is_frame());
     let (name, unit, f) = kind.label();
     let title = match time {
@@ -1456,6 +1556,32 @@ pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::
         None => format!("{name} [{unit}]"),
     };
     scale(painter, view, title, top * f);
+}
+
+/// Una muestra de color por clase.
+fn class_legend(painter: &egui::Painter, view: egui::Rect, title: &str, s: &Scale) {
+    let font = egui::FontId::proportional(12.0);
+    let ink = Color32::from_gray(235);
+    let rows: Vec<_> = s
+        .labels
+        .iter()
+        .map(|l| painter.layout_no_wrap(l.clone(), font.clone(), ink))
+        .collect();
+    let w = rows.iter().map(|g| g.size().x + 26.0).fold(180.0, f32::max);
+    let h = 18.0 * (rows.len() + 1) as f32;
+    let at = view.left_bottom() + egui::vec2(14.0, -h - 44.0);
+    let frame = egui::Rect::from_min_size(at, egui::vec2(w, h)).expand(6.0);
+    painter.rect_filled(frame, 2.0, Color32::from_black_alpha(190));
+    painter.text(at, egui::Align2::LEFT_TOP, title, font, ink);
+    for (k, (g, c)) in rows.into_iter().zip(&s.colors).enumerate() {
+        let y = at.y + 18.0 * (k + 1) as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(at.x, y + 2.0), egui::vec2(18.0, 11.0)),
+            0.0,
+            Color32::from_rgb(c[0], c[1], c[2]),
+        );
+        painter.galley(egui::pos2(at.x + 26.0, y), g, ink);
+    }
 }
 
 /// Escala de color del agua, de cero a `top`.

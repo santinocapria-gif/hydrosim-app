@@ -121,7 +121,6 @@ impl Bench {
     }
 
     fn draw(&mut self, elapsed: [f32; 2]) {
-        let (w, h) = SIZE;
         self.scene.render(
             self.device,
             self.queue,
@@ -130,28 +129,9 @@ impl Bench {
             &self.style,
             elapsed,
         );
-        let row = w * 4;
-        assert_eq!(row % 256, 0);
-        let t = self.scene.color_texture().unwrap();
-        self.pixels = read(
-            self.device,
-            self.queue,
-            |enc, buffer| {
-                enc.copy_texture_to_buffer(
-                    t.as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(row),
-                            rows_per_image: None,
-                        },
-                    },
-                    t.size(),
-                );
-            },
-            (row * h) as u64,
-        );
+        let (size, pixels) = self.scene.read_pixels(self.device, self.queue).unwrap();
+        assert_eq!(size, [SIZE.0, SIZE.1]);
+        self.pixels = pixels;
     }
 
     /// Color en un punto local.

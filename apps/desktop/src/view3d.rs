@@ -15,9 +15,11 @@ use hs_render::{
     GridView, LocalFrame, OrbitCamera, Overlay, Rod, Scene, State, Style, TerrainMesh, Vertex,
     WaterColor,
 };
+use hs_report::video::{Legend, Writer, caption};
 use hs_simulation::prepare::{layer_to_crs, network_to_crs};
 use hs_vector::algo::{point_in_ring, prism};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use uuid::Uuid;
 
 /// Vértices por lado de la malla del terreno.
@@ -54,6 +56,31 @@ pub(crate) struct View3d {
     levels: Option<Vec<f64>>,
     /// Último error informado: no repetirlo en cada cuadro.
     error: Option<String>,
+    recording: Option<Recording>,
+}
+
+/// Tamaño de los videos (píxeles).
+const VIDEO: (u32, u32) = (1920, 1080);
+
+/// Video en marcha: un cuadro por instante guardado, con la cámara quieta. Otro
+/// hilo los codifica.
+struct Recording {
+    path: std::path::PathBuf,
+    /// Corrida que se graba: si se elige otra, se corta.
+    source: Option<std::path::PathBuf>,
+    next: usize,
+    total: usize,
+    style: Style,
+    camera: OrbitCamera,
+    /// Cuadro sin rotular, texto y escala. `None` al terminar de mandar.
+    frames: Option<SyncSender<Shot>>,
+    result: Receiver<Result<(), String>>,
+}
+
+struct Shot {
+    rgba: Vec<u8>,
+    text: String,
+    legend: Option<Legend>,
 }
 
 impl Default for View3d {
@@ -74,6 +101,7 @@ impl Default for View3d {
             building_height: 4.0,
             levels: None,
             error: None,
+            recording: None,
         }
     }
 }
@@ -526,8 +554,173 @@ fn sync(app: &mut AppState, rs: &egui_wgpu::RenderState, id: Uuid, terrain: &Arc
     }
 }
 
+/// Cuadros hechos y totales del video en marcha.
+pub(crate) fn recording(app: &AppState) -> Option<(usize, usize)> {
+    app.view3d.recording.as_ref().map(|r| (r.next, r.total))
+}
+
+pub(crate) fn cancel_recording(app: &mut AppState) {
+    if app.view3d.recording.take().is_some() {
+        app.push_log(Level::Info, "Video de la Vista 3D cancelado.");
+    }
+}
+
+pub(crate) fn start_recording(app: &mut AppState, path: std::path::PathBuf, rate: f64) {
+    let total = app.playback.count();
+    if total == 0 || app.playback.is_live() {
+        app.push_log(
+            Level::Error,
+            "Para grabar la Vista 3D elegí una corrida terminada.",
+        );
+        return;
+    }
+    // Dos en espera: la placa no se adelanta y la memoria queda acotada.
+    let (tx, shots) = std::sync::mpsc::sync_channel::<Shot>(2);
+    let (done, result) = std::sync::mpsc::channel();
+    let to = path.clone();
+    std::thread::spawn(move || {
+        let write = || {
+            let size = [VIDEO.0, VIDEO.1];
+            let mut w = Writer::create(&to, size, rate)?;
+            let mut n = 0;
+            for mut s in shots {
+                caption(&mut s.rgba, size, &s.text, s.legend.as_ref())?;
+                w.frame(&s.rgba)?;
+                n += 1;
+            }
+            // Si se canceló, soltarlo borra lo escrito.
+            if n == total { w.finish() } else { Ok(()) }
+        };
+        let _ = done.send(write().map_err(|e| e.to_string()));
+    });
+    let v = &mut app.view3d;
+    v.recording = Some(Recording {
+        path,
+        source: app.playback.directory().cloned(),
+        next: 0,
+        total,
+        style: Style {
+            particles: false,
+            ..v.style
+        },
+        camera: v.camera,
+        frames: Some(tx),
+        result,
+    });
+}
+
+/// Avanza el video un cuadro, si el instante que toca ya se leyó.
+pub(crate) fn record(app: &mut AppState, ctx: &egui::Context, rs: Option<&egui_wgpu::RenderState>) {
+    let Some(r) = &app.view3d.recording else {
+        return;
+    };
+    ctx.request_repaint();
+    let end = match r.result.try_recv() {
+        Ok(e) => Some(e),
+        Err(TryRecvError::Disconnected) => Some(Err("el codificador se interrumpió".into())),
+        Err(TryRecvError::Empty) => None,
+    };
+    let k = r.next;
+    if let Some(e) = end {
+        let path = r.path.display().to_string();
+        app.view3d.recording = None;
+        match e {
+            Ok(()) => app.push_log(Level::Info, format!("Video de la Vista 3D: {path}")),
+            Err(e) => app.push_log(Level::Error, format!("Video de la Vista 3D: {e}")),
+        }
+        return;
+    }
+    if r.frames.is_none() {
+        // Falta que termine de codificar.
+        return;
+    }
+    let (Some(rs), Some((id, terrain))) = (rs, active_raster(app)) else {
+        app.view3d.recording = None;
+        app.push_log(
+            Level::Error,
+            "Video de la Vista 3D: falta el terreno o la placa de video.",
+        );
+        return;
+    };
+    if app.playback.directory() != r.source.as_ref()
+        || app.playback.unreadable(k)
+        || app.playback.count() <= k
+    {
+        app.view3d.recording = None;
+        app.push_log(
+            Level::Error,
+            format!("Video de la Vista 3D: no se pudo leer el instante {k}."),
+        );
+        return;
+    }
+    app.playback.go(k);
+    let ready = app.playback.scene().is_some()
+        && app
+            .playback
+            .view()
+            .is_some_and(|v| v.a.0 == k && v.blend == 0.0);
+    if !ready {
+        return;
+    }
+    sync(app, rs, id, &terrain);
+    let time = app.playback.frame_time(k).unwrap_or(0.0);
+    let v = &mut app.view3d;
+    let (Some(scene), Some(r)) = (&mut v.scene, &mut v.recording) else {
+        return;
+    };
+    // `sync` ajusta la escala de color de la vista: es la misma en el video.
+    let style = Style {
+        blend: 0.0,
+        speed_top: v.style.speed_top,
+        water_top: v.style.water_top,
+        min_depth: v.style.min_depth,
+        ..r.style
+    };
+    scene.render(&rs.device, &rs.queue, VIDEO, &r.camera, &style, [0.0; 2]);
+    let shot = scene
+        .read_pixels(&rs.device, &rs.queue)
+        .map(|(_, rgba)| Shot {
+            rgba,
+            text: hs_report::video::clock(time),
+            legend: style.water.then(|| Legend {
+                title: match style.water_color {
+                    WaterColor::Depth => "Tirante [m]".into(),
+                    WaterColor::Speed => "Velocidad [m/s]".into(),
+                },
+                top: style.water_top as f64,
+                color: |t| hs_render::colormap::sample(&hs_render::colormap::WATER, t),
+            }),
+        });
+    match shot {
+        Ok(s) => {
+            // Si el otro hilo falló, el motivo llega por `result`.
+            if let Some(tx) = &r.frames
+                && tx.send(s).is_ok()
+            {
+                r.next += 1;
+            }
+            if r.next == r.total {
+                r.frames = None;
+            }
+        }
+        Err(e) => {
+            v.recording = None;
+            app.push_log(Level::Error, format!("Video de la Vista 3D: {e}"));
+        }
+    }
+}
+
 pub(crate) fn view(app: &mut AppState, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) {
     if placeholder(app, ui) {
+        return;
+    }
+    if let Some((done, total)) = recording(app) {
+        // La textura de la escena está ocupada con el video.
+        ui.label(format!("Grabando video: {done} de {total} instantes."));
+        ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage());
+        if ui.button("Cancelar").clicked() {
+            cancel_recording(app);
+        }
         return;
     }
     let Some(rs) = rs else {

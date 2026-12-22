@@ -110,6 +110,7 @@ pub(crate) struct AppState {
     pub(crate) surface: crate::surface_ui::SurfaceUi,
     pub(crate) playback: crate::playback::Playback,
     pub(crate) view3d: crate::view3d::View3d,
+    pub(crate) post: crate::post_ui::PostUi,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -141,6 +142,7 @@ impl AppState {
             surface: crate::surface_ui::SurfaceUi::default(),
             playback: Default::default(),
             view3d: Default::default(),
+            post: Default::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -264,6 +266,7 @@ impl AppState {
         self.surface = crate::surface_ui::SurfaceUi::default();
         self.playback = Default::default();
         self.view3d.reset();
+        self.post = Default::default();
         self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
             store,
@@ -312,6 +315,7 @@ impl AppState {
         self.surface = crate::surface_ui::SurfaceUi::default();
         self.playback = Default::default();
         self.view3d.reset();
+        self.post = Default::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             match o.store.close() {
@@ -660,11 +664,14 @@ impl eframe::App for HydrosimApp {
         crate::hydro_ui::poll(st);
         crate::playback::poll(st, &ctx);
         crate::surface_ui::poll(st, &ctx);
+        crate::post_ui::poll(st);
+        crate::view3d::record(st, &ctx, render_state.as_ref());
         if crate::terrain_ui::busy_label(st).is_some()
             || st.vector.busy
             || crate::hydro_ui::busy(st)
             || crate::surface_ui::busy(st)
             || crate::playback::busy(st)
+            || crate::post_ui::busy(st)
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }

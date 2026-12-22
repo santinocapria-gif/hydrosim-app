@@ -519,8 +519,18 @@ impl Playback {
         )
     }
 
+    /// Instantes guardados.
+    pub(crate) fn count(&self) -> usize {
+        self.source.as_ref().map_or(0, |s| s.frames.times.len())
+    }
+
+    /// El instante no se pudo leer.
+    pub(crate) fn unreadable(&self, k: usize) -> bool {
+        self.source.as_ref().is_some_and(|s| s.failed.contains(&k))
+    }
+
     /// Va al instante guardado número `k`.
-    fn go(&mut self, k: usize) {
+    pub(crate) fn go(&mut self, k: usize) {
         if let Some(s) = &self.source {
             self.time = s.frames.times.get(k).copied().unwrap_or(self.time);
             self.playing = false;
