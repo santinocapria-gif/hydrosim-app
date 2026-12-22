@@ -6,6 +6,8 @@ use hs_core::{HsError, HsResult};
 use hs_model::{Project, ProjectInfo, Scenario};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Serialize, de::DeserializeOwned};
+use std::fs::{File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -24,6 +26,9 @@ pub const MAX_BACKUPS: usize = 10;
 pub struct ProjectStore {
     root: PathBuf,
     conn: Connection,
+    /// Bloqueado mientras dura la sesión; el sistema lo suelta si el programa
+    /// se cae.
+    lock: File,
 }
 
 /// Resultado de abrir un proyecto.
@@ -50,14 +55,15 @@ impl ProjectStore {
         for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
             std::fs::create_dir_all(root.join(d))?;
         }
+        let lock = acquire_lock(root)?;
         let mut conn = open_conn(&root.join(DB_FILE), true)?;
         schema::migrate(&mut conn)?;
         let mut store = Self {
             root: root.to_path_buf(),
             conn,
+            lock,
         };
         store.write(project, "create")?;
-        store.acquire_lock()?;
         tracing::info!(path = %root.display(), "proyecto creado");
         Ok(store)
     }
@@ -71,7 +77,45 @@ impl ProjectStore {
                 db_path.display()
             )));
         }
-        let mut conn = open_conn(&db_path, false)?;
+        let unclean_shutdown = root.join(LOCK_FILE).exists();
+        let lock = acquire_lock(root)?;
+        let (conn, project) = match Self::load(root, &db_path) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                drop(lock);
+                if !unclean_shutdown {
+                    let _ = std::fs::remove_file(root.join(LOCK_FILE));
+                }
+                return Err(e);
+            }
+        };
+
+        let autosave = root.join(RECOVERY_DIR).join(AUTOSAVE_FILE);
+        // El autoguardado se elimina en cada `save` y en `close`; si existe,
+        // es posterior al último guardado. (No se comparan mtimes: en modo WAL
+        // el checkpoint al cerrar actualiza el mtime de la base principal.)
+        let recovery_available = autosave.is_file();
+        if unclean_shutdown {
+            tracing::warn!(path = %root.display(), "la sesión anterior no se cerró correctamente");
+        }
+        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
+            std::fs::create_dir_all(root.join(d))?;
+        }
+        Ok(OpenOutcome {
+            store: Self {
+                root: root.to_path_buf(),
+                conn,
+                lock,
+            },
+            project,
+            unclean_shutdown,
+            recovery_available,
+        })
+    }
+
+    /// Base verificada y al día, y el proyecto que contiene.
+    fn load(root: &Path, db_path: &Path) -> HsResult<(Connection, Project)> {
+        let mut conn = open_conn(db_path, false)?;
         integrity_check(&conn)?;
         let found = schema::current_version(&conn)?;
         if found < crate::SCHEMA_VERSION {
@@ -85,58 +129,14 @@ impl ProjectStore {
         schema::migrate(&mut conn)?;
         let project = read_project(&conn)?;
         project.validate()?;
-
-        let unclean_shutdown = root.join(LOCK_FILE).exists();
-        let autosave = root.join(RECOVERY_DIR).join(AUTOSAVE_FILE);
-        // El autoguardado se elimina en cada `save` y en `close`; si existe,
-        // es posterior al último guardado. (No se comparan mtimes: en modo WAL
-        // el checkpoint al cerrar actualiza el mtime de la base principal.)
-        let recovery_available = autosave.is_file();
-        if unclean_shutdown {
-            tracing::warn!(path = %root.display(), "la sesión anterior no se cerró correctamente");
-        }
-        for d in [RECOVERY_DIR, BACKUP_DIR, LOG_DIR, TERRAIN_DIR] {
-            std::fs::create_dir_all(root.join(d))?;
-        }
-        let store = Self {
-            root: root.to_path_buf(),
-            conn,
-        };
-        store.acquire_lock()?;
-        Ok(OpenOutcome {
-            store,
-            project,
-            unclean_shutdown,
-            recovery_available,
-        })
+        Ok((conn, project))
     }
 
     /// Lee el proyecto guardado sin abrir una sesión: no toca el lock ni el
     /// autoguardado, así que sirve aunque esté abierto en otra parte.
     pub fn read(root: &Path) -> HsResult<Project> {
         let path = root.join(DB_FILE);
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let mut conn = Connection::open_with_flags(&path, flags).map_err(db)?;
-        integrity_check(&conn)?;
-        let project = if schema::current_version(&conn)? < crate::SCHEMA_VERSION {
-            // Se migra una copia; el archivo queda como estaba.
-            let copy = std::env::temp_dir().join(format!("hydrosim-{}.sqlite", Uuid::new_v4()));
-            vacuum_into(&conn, &copy)?;
-            let read = || {
-                let mut c = open_conn(&copy, false)?;
-                c.pragma_update(None, "journal_mode", "DELETE")
-                    .map_err(db)?;
-                schema::migrate(&mut c)?;
-                read_project(&c)
-            };
-            let r = read();
-            let _ = std::fs::remove_file(&copy);
-            r?
-        } else {
-            // Al día: sólo rechaza las de una versión futura.
-            schema::migrate(&mut conn)?;
-            read_project(&conn)?
-        };
+        let project = read_untouched(&path)?;
         project.validate()?;
         Ok(project)
     }
@@ -159,6 +159,10 @@ impl ProjectStore {
         &self.root
     }
 
+    pub fn recovery_file(&self) -> PathBuf {
+        self.root.join(RECOVERY_DIR).join(AUTOSAVE_FILE)
+    }
+
     pub fn terrain_dir(&self) -> PathBuf {
         self.root.join(TERRAIN_DIR)
     }
@@ -167,15 +171,16 @@ impl ProjectStore {
         self.root.join(LOG_DIR)
     }
 
-    /// Guarda el proyecto (transacción atómica) y crea un backup rotativo.
-    pub fn save(&mut self, project: &Project) -> HsResult<()> {
+    /// Guarda el proyecto (transacción atómica) y crea un backup rotativo. Si
+    /// sólo falló el backup, el proyecto quedó guardado y se devuelve por qué.
+    pub fn save(&mut self, project: &Project) -> HsResult<Option<HsError>> {
         project.validate()?;
         self.write(project, "save")?;
-        self.backup()?;
+        let failed = self.backup().err();
         // El autoguardado quedó obsoleto.
-        let _ = std::fs::remove_file(self.root.join(RECOVERY_DIR).join(AUTOSAVE_FILE));
+        let _ = std::fs::remove_file(self.recovery_file());
         tracing::info!(path = %self.root.display(), "proyecto guardado");
-        Ok(())
+        Ok(failed)
     }
 
     /// Autoguardado en `recovery/autosave.sqlite` sin tocar la base principal.
@@ -199,10 +204,7 @@ impl ProjectStore {
 
     /// Lee el autoguardado (para ofrecer recuperación).
     pub fn load_recovery(&self) -> HsResult<Project> {
-        let path = self.root.join(RECOVERY_DIR).join(AUTOSAVE_FILE);
-        let conn = open_conn(&path, false)?;
-        integrity_check(&conn)?;
-        read_project(&conn)
+        read_untouched(&self.recovery_file())
     }
 
     /// Copia consistente del proyecto en `backups/`, conservando `MAX_BACKUPS`.
@@ -221,23 +223,34 @@ impl ProjectStore {
             .collect();
         baks.sort();
         while baks.len() > MAX_BACKUPS {
-            std::fs::remove_file(baks.remove(0))?;
+            // Si otro programa lo tiene abierto, se borra la próxima vez.
+            let _ = std::fs::remove_file(baks.remove(0));
         }
         Ok(path)
     }
 
-    /// Duplica el proyecto en otra carpeta-paquete con un id nuevo.
-    pub fn duplicate_to(&self, dest: &Path, new_name: &str) -> HsResult<()> {
-        let mut project = read_project(&self.conn)?;
+    /// Copia `project`, tal como está ahora, en otra carpeta-paquete con un id
+    /// nuevo. Lleva los terrenos, pero no las corridas ni los backups.
+    pub fn duplicate_to(&self, project: &Project, dest: &Path, new_name: &str) -> HsResult<()> {
+        let mut project = project.clone();
         project.info.id = Uuid::new_v4();
         project.info.name = new_name.to_string();
         let store = ProjectStore::create(dest, &project)?;
+        copy_dir(&self.terrain_dir(), &store.terrain_dir())?;
         store.close()
     }
 
     /// Cierra limpiamente: elimina el lock y el autoguardado.
     pub fn close(self) -> HsResult<()> {
-        let _ = std::fs::remove_file(self.root.join(RECOVERY_DIR).join(AUTOSAVE_FILE));
+        let _ = std::fs::remove_file(self.recovery_file());
+        self.release()
+    }
+
+    /// Cierra sin borrar el autoguardado, que se vuelve a ofrecer al abrir.
+    pub fn release(self) -> HsResult<()> {
+        let closed = self.conn.close().map_err(|(_, e)| db(e));
+        // Windows no borra un archivo abierto.
+        drop(self.lock);
         std::fs::remove_file(self.root.join(LOCK_FILE)).or_else(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Ok(())
@@ -245,8 +258,7 @@ impl ProjectStore {
                 Err(e)
             }
         })?;
-        self.conn.close().map_err(|(_, e)| db(e))?;
-        Ok(())
+        closed
     }
 
     /// Últimas `n` operaciones registradas (más reciente primero).
@@ -266,18 +278,72 @@ impl ProjectStore {
     fn write(&mut self, project: &Project, op: &str) -> HsResult<()> {
         write_project(&mut self.conn, project, op)
     }
+}
 
-    fn acquire_lock(&self) -> HsResult<()> {
-        std::fs::write(
-            self.root.join(LOCK_FILE),
-            format!(
-                "pid={}\nopened_utc={}\n",
-                std::process::id(),
-                Utc::now().to_rfc3339()
-            ),
-        )?;
-        Ok(())
+/// Toma el proyecto para esta sesión. Falla si otra lo tiene abierto.
+fn acquire_lock(root: &Path) -> HsResult<File> {
+    let path = root.join(LOCK_FILE);
+    let mut options = File::options();
+    let mut f = options
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    match f.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(HsError::InvalidInput(
+                "el proyecto está abierto en otra ventana de HYDROSIM".into(),
+            ));
+        }
+        Err(TryLockError::Error(e)) => return Err(e.into()),
     }
+    f.set_len(0)?;
+    writeln!(
+        f,
+        "pid={}\nopened_utc={}",
+        std::process::id(),
+        Utc::now().to_rfc3339()
+    )?;
+    Ok(f)
+}
+
+/// Lee una base sin modificarla: si es de una versión anterior, migra una copia.
+fn read_untouched(path: &Path) -> HsResult<Project> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut conn = Connection::open_with_flags(path, flags).map_err(db)?;
+    integrity_check(&conn)?;
+    if schema::current_version(&conn)? >= crate::SCHEMA_VERSION {
+        // Al día: sólo rechaza las de una versión futura.
+        schema::migrate(&mut conn)?;
+        return read_project(&conn);
+    }
+    let copy = std::env::temp_dir().join(format!("hydrosim-{}.sqlite", Uuid::new_v4()));
+    vacuum_into(&conn, &copy)?;
+    let read = || {
+        let mut c = open_conn(&copy, false)?;
+        c.pragma_update(None, "journal_mode", "DELETE")
+            .map_err(db)?;
+        schema::migrate(&mut c)?;
+        read_project(&c)
+    };
+    let r = read();
+    let _ = std::fs::remove_file(&copy);
+    r
+}
+
+fn copy_dir(from: &Path, to: &Path) -> HsResult<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else {
+            std::fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
 }
 
 fn open_conn(path: &Path, create: bool) -> HsResult<Connection> {

@@ -141,3 +141,33 @@ fn reprojection_between_posgar_zones_preserves_elevation() {
         "las esquinas fuera del origen deben ser NoData"
     );
 }
+
+/// Un DEM en centímetros enteros, con las filas de sur a norte.
+#[test]
+fn reads_scaled_and_south_up_rasters() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("cm.tif");
+    let driver = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+    let mut ds = driver
+        .create_with_band_type::<i32, _>(&path, 3, 2, 1)
+        .unwrap();
+    ds.set_geo_transform(&[100.0, 1.0, 0.0, 50.0, 0.0, 1.0])
+        .unwrap();
+    let mut band = ds.rasterband(1).unwrap();
+    band.set_no_data_value(Some(-1.0)).unwrap();
+    band.set_scale(0.01).unwrap();
+    band.set_offset(10.0).unwrap();
+    let mut cm = gdal::raster::Buffer::new((3, 2), vec![100, 200, 300, 400, -1, 600]);
+    band.write((0, 0), (3, 2), &mut cm).unwrap();
+    drop(band);
+    ds.close().unwrap();
+    let (r, declared) = read_raster(&path).unwrap();
+    assert!(declared);
+    assert_eq!(r.bounds(), (100.0, 50.0, 103.0, 52.0));
+    assert!(r.geo.dy < 0.0);
+    let at = |x, y| r.sample_bilinear(x, y);
+    assert_eq!(at(100.5, 50.5), Some(11.0));
+    assert_eq!(r.get(0, 0), Some(14.0));
+    assert_eq!(r.get(1, 0), None);
+    assert_eq!(r.get(2, 0), Some(16.0));
+}

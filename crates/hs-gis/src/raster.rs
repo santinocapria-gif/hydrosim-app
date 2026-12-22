@@ -191,6 +191,28 @@ impl Raster {
         })
     }
 
+    /// Ordena las filas de norte a sur y las columnas de oeste a este, si venían
+    /// al revés (grillas XYZ, por ejemplo): el resto del programa lo supone.
+    fn north_up(mut self) -> Self {
+        if self.geo.is_rotated() {
+            return self;
+        }
+        if self.geo.dy > 0.0 {
+            self.geo.y0 += self.height as f64 * self.geo.dy;
+            self.geo.dy = -self.geo.dy;
+            let rows: Vec<&[f32]> = self.data.rchunks_exact(self.width).collect();
+            self.data = rows.concat();
+        }
+        if self.geo.dx < 0.0 {
+            self.geo.x0 += self.width as f64 * self.geo.dx;
+            self.geo.dx = -self.geo.dx;
+            self.data
+                .chunks_exact_mut(self.width)
+                .for_each(<[f32]>::reverse);
+        }
+        self
+    }
+
     #[inline]
     pub fn get(&self, col: usize, row: usize) -> Option<f32> {
         // Sin esto, una columna de más caería en la fila siguiente.
@@ -320,19 +342,21 @@ pub fn read_raster(path: &Path) -> HsResult<(Raster, bool)> {
     };
     let band = ds.rasterband(1).map_err(gerr)?;
     let nodata = band.no_data_value();
+    let empty = nodata.map(|n| n as f32);
+    // Algunos DEM guardan enteros con escala: cotas en centímetros, por ejemplo.
+    let (scale, offset) = (band.scale().unwrap_or(1.0), band.offset().unwrap_or(0.0));
     let buf: Buffer<f32> = band
         .read_as::<f32>((0, 0), (w, h), (w, h), None)
         .map_err(gerr)?;
     let mut data = buf.into_shape_and_vec().1;
-    if let Some(nd) = nodata {
-        let nd32 = nd as f32;
-        for v in &mut data {
-            if *v == nd32 || (nd.is_nan() && v.is_nan()) {
-                *v = f32::NAN;
-            }
+    for v in &mut data {
+        if empty == Some(*v) || !v.is_finite() {
+            *v = f32::NAN;
+        } else if (scale, offset) != (1.0, 0.0) {
+            *v = (f64::from(*v) * scale + offset) as f32;
         }
     }
-    let r = Raster::new(w, h, geo, crs, data)?;
+    let r = Raster::new(w, h, geo, crs, data)?.north_up();
     tracing::debug!(path = %path.display(), w, h, "raster leído");
     Ok((r, nodata.is_some()))
 }
@@ -387,8 +411,9 @@ pub fn write_geotiff(path: &Path, r: &Raster) -> HsResult<()> {
     let mut buf = Buffer::new((r.width, r.height), data);
     band.write((0, 0), (r.width, r.height), &mut buf)
         .map_err(gerr)?;
-    ds.flush_cache().map_err(gerr)?;
-    Ok(())
+    drop(band);
+    // Al cerrar se escribe lo que falta: un disco lleno se nota recién acá.
+    ds.close().map_err(gerr)
 }
 
 /// Lee sólo los metadatos de un raster (rápido): tamaño y CRS declarado.

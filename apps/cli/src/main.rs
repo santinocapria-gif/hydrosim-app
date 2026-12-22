@@ -153,7 +153,12 @@ fn pick<'a, T>(
 /// hay cambios a medias que recuperar.
 fn modify(root: &Path, change: impl FnOnce(&Path, &mut Project) -> Result<()>) -> Result<()> {
     let mut o = ProjectStore::open_exclusive(root)?;
-    let done = change(root, &mut o.project).and_then(|()| Ok(o.store.save(&o.project)?));
+    let done = change(root, &mut o.project).and_then(|()| {
+        if let Some(e) = o.store.save(&o.project)? {
+            eprintln!("ADVERTENCIA: guardado, pero sin copia de respaldo: {e}");
+        }
+        Ok(())
+    });
     o.store.close()?;
     done
 }

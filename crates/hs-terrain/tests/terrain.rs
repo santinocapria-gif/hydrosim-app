@@ -104,7 +104,8 @@ fn tin_reproduces_a_plane_and_respects_max_edge() {
             });
         }
     }
-    let r = hs_terrain::tin::rasterize(&pts, crs.clone(), 1.0, None).unwrap();
+    let (r, repeated) = hs_terrain::tin::rasterize(&pts, crs.clone(), 1.0, None).unwrap();
+    assert_eq!(repeated, 0);
     let mut n = 0;
     for row in 0..r.height {
         for col in 0..r.width {
@@ -117,7 +118,11 @@ fn tin_reproduces_a_plane_and_respects_max_edge() {
         }
     }
     assert!(n > 8000);
-    let limited = hs_terrain::tin::rasterize(&pts, crs, 1.0, Some(6.0)).unwrap();
+    let (limited, _) = hs_terrain::tin::rasterize(&pts, crs.clone(), 1.0, Some(6.0)).unwrap();
+    // Un límite que no deja nada se rechaza.
+    let square = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]];
+    let square = square.map(|[x, y]| TopoPoint { x, y, z: 1.0 });
+    assert!(hs_terrain::tin::rasterize(&square, crs, 1.0, Some(5.0)).is_err());
     let (gx, gy) = (1050.0, 2050.0); // centro del hueco
     let (px, py) = limited.geo.world_to_pixel(gx, gy);
     assert!(

@@ -24,13 +24,14 @@ impl HasPosition for V {
     }
 }
 
-/// Rasteriza puntos a una grilla de `cell_size` mediante TIN.
+/// Rasteriza puntos a una grilla de `cell_size` mediante TIN. Devuelve además
+/// cuántos puntos repetían la ubicación de otro: queda la última cota.
 pub fn rasterize(
     points: &[TopoPoint],
     crs: Crs,
     cell_size: f64,
     max_edge: Option<f64>,
-) -> HsResult<Raster> {
+) -> HsResult<(Raster, usize)> {
     if !(cell_size > 0.0 && cell_size.is_finite()) {
         return Err(HsError::InvalidInput(format!(
             "tamaño de celda inválido: {cell_size}"
@@ -54,12 +55,6 @@ pub fn rasterize(
         if tri.num_vertices() == before {
             dup += 1;
         }
-    }
-    if dup > 0 {
-        tracing::warn!(
-            dup,
-            "puntos con coordenadas X,Y duplicadas: se conserva el último"
-        );
     }
     if tri.num_inner_faces() == 0 {
         return Err(HsError::InvalidInput(
@@ -91,7 +86,13 @@ pub fn rasterize(
             out
         })
         .collect();
-    Raster::new(width, height, geo, Some(crs), rows.concat())
+    let data = rows.concat();
+    if data.iter().all(|z| z.is_nan()) {
+        return Err(HsError::InvalidInput(
+            "ninguna celda queda entre los puntos: revisá la celda y la arista máxima".into(),
+        ));
+    }
+    Ok((Raster::new(width, height, geo, Some(crs), data)?, dup))
 }
 
 fn interpolate(

@@ -285,9 +285,17 @@ impl AppState {
         o.project.info.modified_utc = chrono::Utc::now();
         let r = o.store.save(&o.project);
         match r {
-            Ok(()) => {
+            Ok(failed) => {
                 o.dirty = false;
-                self.push_log(Level::Info, "Proyecto guardado (backup rotativo creado).");
+                match failed {
+                    None => {
+                        self.push_log(Level::Info, "Proyecto guardado (backup rotativo creado).")
+                    }
+                    Some(e) => self.push_log(
+                        Level::Warn,
+                        format!("Proyecto guardado, pero falló la copia de respaldo: {e}"),
+                    ),
+                }
             }
             Err(e) => self.push_log(Level::Error, format!("Error al guardar: {e}")),
         }
@@ -303,9 +311,12 @@ impl AppState {
         };
         let name = format!("{} (copia)", o.project.info.name);
         let dest = parent.join(format!("{name}.{PACKAGE_EXT}"));
-        let r = o.store.duplicate_to(&dest, &name);
+        let r = o.store.duplicate_to(&o.project, &dest, &name);
         match r {
-            Ok(()) => self.push_log(Level::Info, format!("Copia creada en {}", dest.display())),
+            Ok(()) => self.push_log(
+                Level::Info,
+                format!("Copia creada en {}, sin las corridas", dest.display()),
+            ),
             Err(e) => self.push_log(Level::Error, format!("No se pudo duplicar: {e}")),
         }
     }
@@ -321,7 +332,12 @@ impl AppState {
         self.post = Default::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
-            match o.store.close() {
+            // Sin respuesta a la recuperación, sigue disponible.
+            let closed = match self.modal {
+                Modal::Recovery => o.store.release(),
+                _ => o.store.close(),
+            };
+            match closed {
                 Ok(()) => self.push_log(Level::Info, format!("Proyecto cerrado: {root}")),
                 Err(e) => self.push_log(Level::Error, format!("Error al cerrar: {e}")),
             }
@@ -521,34 +537,30 @@ impl AppState {
             Modal::NewProject { name } => {
                 let mut create = None;
                 let mut cancel = false;
-                egui::Window::new("Nuevo proyecto")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Nombre");
-                            ui.text_edit_singleline(name);
-                        });
-                        ui.label(
-                            RichText::new("Se creará una carpeta .hsim en la ubicación elegida.")
-                                .color(theme::MUTED),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !name.trim().is_empty(),
-                                    egui::Button::new("Elegir carpeta y crear"),
-                                )
-                                .clicked()
-                            {
-                                create = Some(name.trim().to_string());
-                            }
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
-                        });
+                dialog(ctx, "Nuevo proyecto", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Nombre");
+                        ui.text_edit_singleline(name);
                     });
+                    ui.label(
+                        RichText::new("Se creará una carpeta .hsim en la ubicación elegida.")
+                            .color(theme::MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !name.trim().is_empty(),
+                                egui::Button::new("Elegir carpeta y crear"),
+                            )
+                            .clicked()
+                        {
+                            create = Some(name.trim().to_string());
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
                 if let Some(n) = create {
                     self.modal = Modal::None;
                     self.create_project(n);
@@ -560,7 +572,7 @@ impl AppState {
             }
             Modal::Recovery => {
                 let mut choice = None;
-                egui::Window::new("Recuperación").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                dialog(ctx, "Recuperación", |ui| {
                     ui.label("Hay un autoguardado más reciente que el último guardado.");
                     ui.label("¿Recuperar esos cambios? (El archivo guardado no se modifica hasta que guardes.)");
                     ui.horizontal(|ui| {
@@ -574,18 +586,29 @@ impl AppState {
                 });
                 if let Some(c) = choice {
                     next = Some(Modal::None);
-                    if c && let Some(o) = self.open.as_mut() {
+                    if c && let Some(o) = self.open.take() {
                         match o.store.load_recovery() {
                             Ok(p) => {
-                                o.project = p;
-                                o.dirty = true;
+                                self.adopt(o.store, p);
+                                if let Some(o) = &mut self.open {
+                                    o.dirty = true;
+                                }
                                 self.push_log(
                                     Level::Info,
                                     "Cambios recuperados del autoguardado (sin guardar).",
                                 );
                             }
                             Err(e) => {
-                                self.push_log(Level::Error, format!("No se pudo recuperar: {e}"))
+                                let file = o.store.recovery_file();
+                                self.open = Some(o);
+                                self.push_log(
+                                    Level::Error,
+                                    format!(
+                                        "No se pudo recuperar: {e}. Copiá {} antes de guardar: \
+                                         al guardar se borra.",
+                                        file.display()
+                                    ),
+                                )
                             }
                         }
                     }
@@ -594,15 +617,12 @@ impl AppState {
             Modal::ConfirmDiscard { then } => {
                 let then = *then;
                 let mut choice = None;
-                egui::Window::new(if dirty {
+                let title = if dirty {
                     "Cambios sin guardar"
                 } else {
                     "Simulación en curso"
-                })
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                };
+                dialog(ctx, title, |ui| {
                     if dirty {
                         ui.label("El proyecto tiene cambios sin guardar.");
                     }
@@ -689,10 +709,11 @@ impl eframe::App for HydrosimApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        let free = matches!(st.modal, Modal::None);
+        if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             st.save();
         }
-        if !ctx.text_edit_focused() {
+        if free && !ctx.text_edit_focused() {
             let (undo, redo) = ctx.input_mut(|i| {
                 let redo = i.consume_key(
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -754,6 +775,16 @@ impl eframe::App for HydrosimApp {
     fn on_exit(&mut self) {
         self.state.close_project();
     }
+}
+
+/// Diálogo que tapa el resto de la ventana hasta que se responde.
+fn dialog(ctx: &egui::Context, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(RichText::new(title).strong());
+        ui.separator();
+        body(ui);
+    });
 }
 
 /// Visor de pestañas.
