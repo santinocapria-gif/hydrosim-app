@@ -12,11 +12,12 @@ use crate::vector_ui::{push_segment, selected_refs};
 use crate::worker::{self, Worker, WorkerMessage};
 use eframe::egui::{self, Color32, ColorImage, RichText, Stroke, TextureHandle, TextureOptions};
 use hs_gis::Raster;
-use hs_mesh::{Grid, Side};
+use hs_mesh::{Grid, MAX_CELLS, Side};
 use hs_model::surface::{
     BoundaryCondition, BoundaryLine, Coarsening, CrestLines, Equations, FeatureRef, MaterialZone,
     RatingCurve, SurfaceModel, TimeSeries,
 };
+use hs_model::terrain::TerrainLayer;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_model::{Project, last_number};
 use hs_post::map::Scale;
@@ -507,6 +508,61 @@ fn with_top(mut m: Map, min_depth: f64) -> Map {
 
 // ------------------------------------------------------------- panel
 
+/// Celda más chica que se puede escribir (m).
+const MIN_CELL: f64 = 0.001;
+
+/// Ancho y alto que cubre la malla (m).
+struct Extent {
+    size: [f64; 2],
+    /// `false` si el dominio está en otro CRS: vale el terreno entero, que es
+    /// el máximo.
+    exact: bool,
+}
+
+fn extent(p: &Project, m: &SurfaceModel, t: &TerrainLayer) -> Extent {
+    let g = &t.geo_transform;
+    let all = [t.width as f64 * g[1].abs(), t.height as f64 * g[5].abs()];
+    let Some(d) = m.domain else {
+        return Extent {
+            size: all,
+            exact: true,
+        };
+    };
+    let bounds = p
+        .vectors
+        .iter()
+        .find(|l| l.id == d.layer && t.crs_wkt.as_ref() == Some(&l.crs_wkt))
+        .and_then(|l| l.feature(d.feature))
+        .and_then(|f| f.geometry.bounds());
+    match bounds {
+        None => Extent {
+            size: all,
+            exact: false,
+        },
+        Some(b) => {
+            let (x0, y1) = (g[0], g[3]);
+            let w = b[2].min(x0 + all[0]) - b[0].max(x0);
+            let h = b[3].min(y1) - b[1].max(y1 - all[1]);
+            Extent {
+                size: [w.max(0.0), h.max(0.0)],
+                exact: true,
+            }
+        }
+    }
+}
+
+/// Celda más chica, en centímetros enteros, con la que la malla no pasa de
+/// [`MAX_CELLS`].
+fn smallest_cell([w, h]: [f64; 2]) -> f64 {
+    // Una fila y una columna de más: el recorte al dominio puede agregarlas.
+    let cells = |cm: f64| (100.0 * w / cm + 2.0) * (100.0 * h / cm + 2.0);
+    let mut cm = (100.0 * (w * h / MAX_CELLS as f64).sqrt()).ceil().max(1.0);
+    while cells(cm) > MAX_CELLS as f64 {
+        cm += 1.0;
+    }
+    cm / 100.0
+}
+
 fn feature_name(p: &Project, r: FeatureRef) -> String {
     let Some(l) = p.vectors.iter().find(|l| l.id == r.layer) else {
         return "(capa eliminada)".into();
@@ -658,7 +714,7 @@ fn coarsening(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
             if let Some(c) = &mut m.coarsening {
                 ui.label("donde el terreno no tiene desniveles bruscos de más de");
                 ui.add(
-                    egui::DragValue::new(&mut c.relief_m)
+                    crate::number::drag(&mut c.relief_m)
                         .range(0.0..=10.0)
                         .speed(0.01)
                         .suffix(" m"),
@@ -725,7 +781,7 @@ fn crests(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
                 }
                 if let Some(h) = &mut c.height_m {
                     ui.add(
-                        egui::DragValue::new(h)
+                        crate::number::drag(h)
                             .range(0.01..=100.0)
                             .speed(0.01)
                             .suffix(" m"),
@@ -784,18 +840,33 @@ fn editor(
 
             ui.label("Tamaño de celda");
             ui.horizontal(|ui| {
-                unit_drag(ui, &mut m.cell_size, 1.0, " m", 1000.0, 0.05);
+                // Más lento cuanto más chica: que se pueda afinar arrastrando.
+                let speed = (0.02 * m.cell_size).clamp(0.001, 1.0);
+                ui.add(
+                    crate::number::drag(&mut m.cell_size)
+                        .range(MIN_CELL..=1000.0)
+                        .speed(speed)
+                        .max_decimals(3)
+                        .suffix(" m"),
+                );
                 if let Some(t) = p.terrains.iter().find(|t| t.id == m.terrain) {
-                    let area = t.width as f64
-                        * t.height as f64
-                        * (t.geo_transform[1] * t.geo_transform[5]).abs();
-                    let n = area / m.cell_size.max(1e-6).powi(2);
+                    let e = extent(p, m, t);
+                    let n = e.size[0] * e.size[1] / m.cell_size.powi(2);
                     let what = if m.domain.is_some() { "hasta " } else { "" };
                     ui.label(muted(format!(
                         "terreno {:.2} m · {what}{} celdas",
                         t.cell_size(),
                         thousands(n)
                     )));
+                    let min = smallest_cell(e.size);
+                    if e.exact && m.cell_size < min {
+                        ui.colored_label(
+                            theme::WARN,
+                            format!(
+                                "Mínimo para esta extensión: {min} m. Para bajar más, usá un dominio más chico."
+                            ),
+                        );
+                    }
                 }
             });
             ui.end_row();
@@ -885,7 +956,7 @@ fn editor(
                     }
                     if let Some(dt) = &mut m.network_step_s {
                         ui.add(
-                            egui::DragValue::new(dt)
+                            crate::number::drag(dt)
                                 .range(0.01..=60.0)
                                 .speed(0.01)
                                 .suffix(" s"),
@@ -1068,7 +1139,7 @@ fn rating_editor(ui: &mut egui::Ui, c: &mut RatingCurve) {
             let lo = before.map_or(f64::NEG_INFINITY, |p| p.0 + 0.001);
             let hi = after.map_or(f64::INFINITY, |p| (p.0 - 0.001).max(lo));
             ui.add(
-                egui::DragValue::new(z)
+                crate::number::drag(z)
                     .range(lo..=hi)
                     .speed(0.01)
                     .max_decimals(3),
@@ -1080,7 +1151,7 @@ fn rating_editor(ui: &mut egui::Ui, c: &mut RatingCurve) {
                 let lo = before.map_or(0.0, |p| p.1);
                 let hi = after.map_or(f64::INFINITY, |p| p.1.max(lo));
                 ui.add(
-                    egui::DragValue::new(q)
+                    crate::number::drag(q)
                         .range(lo..=hi)
                         .speed(0.01)
                         .max_decimals(4),
@@ -1123,7 +1194,7 @@ pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, 
                 .add(
                     // Una serie importada puede venir más seguida que lo que
                     // deja escribir la tabla: no se toca.
-                    egui::DragValue::new(&mut t)
+                    crate::number::drag(&mut t)
                         .range(lo..=hi)
                         .clamp_existing_to_range(false)
                         .speed(0.5),
@@ -1133,7 +1204,7 @@ pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, 
                 s.points[k].0 = t * MIN;
             }
             ui.add(
-                egui::DragValue::new(&mut s.points[k].1)
+                crate::number::drag(&mut s.points[k].1)
                     .range(min..=f64::INFINITY)
                     .speed(0.01)
                     .max_decimals(4),
@@ -1885,4 +1956,20 @@ fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &m
         );
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smallest_cell_fits_the_limit() {
+        for size in [[1000.0, 1000.0], [5230.0, 310.0], [12_000.0, 9_000.0]] {
+            let c = smallest_cell(size);
+            let n = |c: f64| (size[0] / c).ceil() * (size[1] / c).ceil();
+            assert!(n(c) <= MAX_CELLS as f64, "{size:?}: {c}");
+            assert!(n(c - 0.02) > MAX_CELLS as f64, "{size:?}: {c}");
+        }
+        assert_eq!(smallest_cell([10.0, 10.0]), 0.01);
+    }
 }

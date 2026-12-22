@@ -336,14 +336,14 @@ fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Exageración vertical");
         ui.add(
-            egui::DragValue::new(&mut s.vertical_exaggeration)
+            crate::number::drag(&mut s.vertical_exaggeration)
                 .range(0.1..=50.0)
                 .speed(0.05)
                 .suffix("×"),
         );
         ui.label("Curvas cada");
         ui.add(
-            egui::DragValue::new(&mut s.contour_interval)
+            crate::number::drag(&mut s.contour_interval)
                 .range(0.0..=1000.0)
                 .speed(0.05)
                 .suffix(" m"),
@@ -356,7 +356,7 @@ fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
         ui.checkbox(&mut s.lines, "Geometría");
         ui.checkbox(&mut s.buildings, "Edificios");
         ui.add(
-            egui::DragValue::new(&mut v.building_height)
+            crate::number::drag(&mut v.building_height)
                 .range(0.0..=300.0)
                 .speed(0.1)
                 .suffix(" m"),

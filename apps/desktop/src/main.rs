@@ -10,6 +10,7 @@ mod edits;
 mod gpu_ui;
 mod hydro_ui;
 mod network_ui;
+mod number;
 mod playback;
 mod post_ui;
 mod surface_ui;
