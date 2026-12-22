@@ -165,6 +165,7 @@ pub const CASES: &[Case] = &[
     case("thacker", exact::thacker, true, false),
     case("macdonald", exact::macdonald, true, false),
     case("lomada", exact::bump, true, false),
+    case("cordon", exact::curb, true, false),
     case("resalto-oblicuo", exact::oblique_jump, true, false),
     case("lamina", exact::thin_film, true, false),
     case("camara-calle", coupled::surcharge_onto_street, true, false),

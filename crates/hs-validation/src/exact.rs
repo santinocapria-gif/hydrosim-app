@@ -416,6 +416,97 @@ pub fn bump() -> Result<Outcome> {
     Ok(o)
 }
 
+/// Agua que pasa por encima de un cordón o un muro de una celda de ancho.
+///
+/// Sin fricción, la energía aguas arriba es la de la corriente crítica sobre el
+/// coronamiento, sea cual sea su ancho: `E = z + 1,5 hc`.
+pub fn curb() -> Result<Outcome> {
+    let mut o = Outcome::new(
+        "cordon",
+        "Agua que pasa sobre un cordón o un muro",
+        Kind::Exact,
+        "Un cordón de 15 cm y un muro de 1 m, de una sola celda de 1 m de ancho, como los que
+         salen de las líneas de quiebre. En régimen permanente y sin fricción, la carga aguas
+         arriba es la de la corriente crítica sobre el coronamiento.",
+    );
+    let (n, dx) = (100, 1.0);
+    let wall = 60;
+    let mut t = Table::new(
+        "Carga sobre el coronamiento",
+        &[
+            "Altura (m)",
+            "Caudal (m³/s por m)",
+            "Exacta (cm)",
+            "Calculada (cm)",
+            "Error",
+        ],
+    );
+    let mut worst = 0.0f64;
+    let mut dry = 0.0f64;
+    for top in [0.15, 1.0] {
+        let grid = || {
+            let mut g = Grid::rectangular(n, 1, dx, 0.0, |x, _| {
+                if (x / dx) as usize == wall { top } else { 0.0 }
+            });
+            g.set_side(Side::West, 0);
+            g.set_side(Side::East, 1);
+            g
+        };
+        for head in [0.05, 0.2] {
+            let g = grid();
+            let q = (G * (head / 1.5f64).powi(3)).sqrt();
+            let b = vec![
+                Boundary::Discharge(TimeSeries::constant(q * dx)),
+                Boundary::FreeFall,
+            ];
+            let mut s = solver(&g, second(), b)?;
+            s.set_state(|c| [if c < wall { top } else { 0.0 }, 0.0, 0.0]);
+            s.run_until(4000.0);
+            let c = wall - 10;
+            let h = s.depth(c);
+            let e = h + (q / h).powi(2) / (2.0 * G) - top;
+            let error = (e - head) / head;
+            worst = worst.max(error.abs());
+            o.mass.push(mass_error(&s));
+            t.rows.push(vec![
+                num(top, 2),
+                num(q, 4),
+                num(head * 100.0, 1),
+                num(e * 100.0, 2),
+                format!("{} %", num(error * 100.0, 1)),
+            ]);
+        }
+        // Un centímetro por debajo no pasa nada.
+        let g = grid();
+        let closed = Boundary::Discharge(TimeSeries::constant(0.0));
+        let mut s = solver(&g, second(), vec![closed, Boundary::FreeFall])?;
+        s.set_state(|c| [if c < wall { top - 0.01 } else { 0.0 }, 0.0, 0.0]);
+        s.run_until(600.0);
+        dry = dry.max((wall..n).map(|c| s.depth(c)).sum::<f64>() * dx);
+    }
+    o.at_most(
+        "Error de la carga sobre el coronamiento",
+        worst * 100.0,
+        10.0,
+        1,
+        "%",
+    );
+    o.at_most(
+        "Agua que pasa con el nivel 1 cm por debajo",
+        dry,
+        0.0,
+        3,
+        "m³/m",
+    );
+    o.tables.push(t);
+    o.note(
+        "Es la solución de las ecuaciones promediadas en la vertical. Sobre un muro delgado de
+         verdad la lámina se despega y pasa más agua con la misma carga: 6 % más si el muro es
+         alto, y más si es bajo frente a la lámina (fórmula de Rehbock).",
+    );
+    Ok(o)
+}
+
 /// Tirante detrás de un resalto oblicuo y su ángulo con la corriente.
 fn oblique(h1: f64, v: f64, theta: f64) -> (f64, f64) {
     let fr2 = v * v / (G * h1);

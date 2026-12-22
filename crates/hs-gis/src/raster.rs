@@ -411,7 +411,6 @@ pub fn write_geotiff(path: &Path, r: &Raster) -> HsResult<()> {
     let mut buf = Buffer::new((r.width, r.height), data);
     band.write((0, 0), (r.width, r.height), &mut buf)
         .map_err(gerr)?;
-    drop(band);
     // Al cerrar se escribe lo que falta: un disco lleno se nota recién acá.
     ds.close().map_err(gerr)
 }

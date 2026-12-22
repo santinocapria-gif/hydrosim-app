@@ -248,10 +248,25 @@ fn sides(c: u32, axis: u32) -> Sides {
     // Pesos que conservan la cantidad de movimiento media de la celda.
     let k_lo = 0.5 * h_hi / s.x;
     let k_hi = 0.5 * h_lo / s.x;
+    // El fondo en la cara queda entre los de las dos celdas.
+    var off_lo = -half_w;
+    var off_hi = half_w;
+    if before {
+        off_lo = held(off_lo, h_lo, s.x, a.x - a.y - s.x);
+    }
+    if after {
+        off_hi = held(off_hi, h_hi, s.x, b.y - b.x - s.x);
+    }
     return Sides(
-        Side(h_lo, -half_w, s.y - k_lo * d.z, s.z - k_lo * d.w),
-        Side(h_hi, half_w, s.y + k_hi * d.z, s.z + k_hi * d.w),
+        Side(h_lo, off_lo, s.y - k_lo * d.z, s.z - k_lo * d.w),
+        Side(h_hi, off_hi, s.y + k_hi * d.z, s.z + k_hi * d.w),
     );
+}
+
+/// Cota del agua en una cara con tirante `h`, corregida para que el fondo quede
+/// entre el de la celda, `own` por debajo de su agua, y el de la vecina.
+fn held(off: f32, h: f32, own: f32, other: f32) -> f32 {
+    return clamp(off, min(-own, other) + h, max(-own, other) + h);
 }
 
 /// HLLC: masa, cantidad de movimiento normal y tangencial.
@@ -298,23 +313,64 @@ fn wall(s: Side) -> f32 {
     return hllc(s.h, s.u, s.v, s.h, -s.u, s.v).y;
 }
 
-/// Cara entre `a` y `b`, con reconstrucción hidrostática de Chen y Noelle.
-/// Las cotas se miden desde el agua de `a`.
+/// Agua que va hacia un escalón que sube `rise` (ver `climb` en
+/// `hs_surface::flux`).
+fn climb(h: f32, u: f32, rise: f32) -> vec2<f32> {
+    let e = h + u * u / (2.0 * G) - rise;
+    if e <= 0.0 {
+        return vec2(0.0);
+    }
+    let q = h * u;
+    // En dos partes: el cubo de una energía de milímetros sale de rango.
+    let part = q / (e * sqrt(G * e));
+    let m = 3.375 * part * part;
+    if m >= 1.0 {
+        let d = 2.0 / 3.0 * e;
+        return vec2(d, sqrt(G * d));
+    }
+    var y = 0.5 * m / (1.0 + sqrt(1.0 - m));
+    for (var k = 0; k < 3; k++) {
+        let a = 3.0 - 2.0 * y;
+        y = min(y - (y * a * a - 2.0 * m) / (a * max(3.0 - 6.0 * y, 1e-3)), 0.5);
+    }
+    var d = e * (1.0 - 2.0 / 3.0 * y);
+    if u * u > G * h {
+        d = e / 3.0 * (y + sqrt(3.0 * y * (2.0 - y)));
+    }
+    if d > 0.0 {
+        return vec2(d, q / d);
+    }
+    return vec2(0.0);
+}
+
+/// Desnivel, relativo al tirante, desde el que cuenta la energía.
+const STEP: f32 = 1e-6;
+
+/// Tirante y velocidad de `s` sobre el fondo común de la cara, y el empuje que
+/// el escalón le hace. `under` es cuánto está ese fondo por encima del de `s`,
+/// `up` cuánto sube el escalón y `u` la velocidad hacia él.
+fn onto(s: Side, under: f32, depth: f32, up: f32, u: f32) -> vec3<f32> {
+    if u > 0.0 && up > STEP * s.h {
+        let d = climb(s.h, u, up);
+        let q = d.x * d.y;
+        return vec3(d, q * q / s.h - q * d.y + 0.5 * G * (s.h - d.x) * (s.h + d.x));
+    }
+    let h = max(min(depth, s.h), 0.0);
+    return vec3(h, u, 0.5 * G * (s.h + h) * under);
+}
+
+/// Cara entre `a` y `b` (ver `interior` en `hs_surface::flux`). Las cotas se
+/// miden desde el agua de `a`.
 fn interior(l: Side, r: Side, step: f32) -> vec4<f32> {
     let wl = l.off;
     let wr = step + r.off;
     let zl = wl - l.h;
     let zr = wr - r.h;
     let zs = min(max(zl, zr), min(wl, wr));
-    let hl = max(min(wl - zs, l.h), 0.0);
-    let hr = max(min(wr - zs, r.h), 0.0);
-    let f = hllc(hl, l.u, l.v, hr, r.u, r.v);
-    return vec4(
-        f.x,
-        f.y + 0.5 * G * (l.h + hl) * (zs - zl),
-        f.y + 0.5 * G * (r.h + hr) * (zs - zr),
-        f.z,
-    );
+    let a = onto(l, zs - zl, wl - zs, zr - zl, l.u);
+    let b = onto(r, zs - zr, wr - zs, zl - zr, -r.u);
+    let f = hllc(a.x, a.y, l.v, b.x, -b.y, r.v);
+    return vec4(f.x, f.y + a.z, f.y + b.z, f.z);
 }
 
 fn face(l: bool, r: bool, a: u32, b: u32, axis: u32) -> vec4<f32> {

@@ -630,8 +630,7 @@ impl Solver {
                     }
                 }
                 Boundary::Stage(h) => {
-                    let level =
-                        h.max_between(self.time, self.time + self.p.dt_max) - self.datum;
+                    let level = h.max_between(self.time, self.time + self.p.dt_max) - self.datum;
                     for f in e {
                         s = s.max(
                             (1.0 + advection) * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt(),
@@ -1203,9 +1202,6 @@ impl Solver {
                         if q.h >= FROUDE_DEPTH {
                             fr[i] = fr[i].max(v / (G * q.h).sqrt());
                         }
-                        if a[i].is_nan() {
-                            a[i] = t;
-                        }
                     }
                 }
             });
@@ -1349,16 +1345,26 @@ pub(crate) fn muscl(s: &Level, lo: Option<Level>, hi: Option<Level>, h_dry: f64)
     let (du, dv) = (0.5 * d[2], 0.5 * d[3]);
     // Pesos que conservan la cantidad de movimiento media de la celda.
     let (k_lo, k_hi) = (h_hi / h, h_lo / h);
+    // El fondo en la cara queda entre los de las dos celdas. Sin esto, donde el
+    // agua se acelera sobre un cordón la pendiente de la superficie lo levanta.
+    let own = w - h;
+    let bed = |z: f64, n: &Option<Level>| match n {
+        Some(n) => {
+            let other = n[1] - n[0];
+            z.clamp(own.min(other), own.max(other))
+        }
+        None => z,
+    };
     Faces {
         lo: State {
             h: h_lo,
-            z: w - half_w - h_lo,
+            z: bed(w - half_w - h_lo, &lo),
             u: u - k_lo * du,
             v: v - k_lo * dv,
         },
         hi: State {
             h: h_hi,
-            z: w + half_w - h_hi,
+            z: bed(w + half_w - h_hi, &hi),
             u: u + k_hi * du,
             v: v + k_hi * dv,
         },

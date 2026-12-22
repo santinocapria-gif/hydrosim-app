@@ -159,7 +159,6 @@ fn reads_scaled_and_south_up_rasters() {
     band.set_offset(10.0).unwrap();
     let mut cm = gdal::raster::Buffer::new((3, 2), vec![100, 200, 300, 400, -1, 600]);
     band.write((0, 0), (3, 2), &mut cm).unwrap();
-    drop(band);
     ds.close().unwrap();
     let (r, declared) = read_raster(&path).unwrap();
     assert!(declared);
