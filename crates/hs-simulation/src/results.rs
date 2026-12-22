@@ -27,7 +27,7 @@ pub enum Field {
     MaxSpeed,
     /// Máximo de tirante por velocidad simultáneos (m²/s).
     MaxDepthSpeed,
-    /// Primer instante con agua en movimiento (s).
+    /// Primer instante con [`hs_surface::ARRIVAL_DEPTH`] de agua (s).
     Arrival,
     /// Cota de fondo de la malla (m).
     Bed,
@@ -42,7 +42,7 @@ impl Field {
             Self::MaxDepth => "max_tirante.tif".into(),
             Self::MaxSpeed => "max_velocidad.tif".into(),
             Self::MaxDepthSpeed => "max_hv.tif".into(),
-            Self::Arrival => "llegada.tif".into(),
+            Self::Arrival => "llegada_5cm.tif".into(),
             Self::Bed => "fondo.tif".into(),
         }
     }

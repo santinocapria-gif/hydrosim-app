@@ -66,7 +66,7 @@ impl Kind {
             Self::MaxDepth => ("Tirante máximo", "m", 1.0),
             Self::MaxSpeed => ("Velocidad máxima", "m/s", 1.0),
             Self::MaxDepthSpeed => ("Máximo de tirante × velocidad", "m²/s", 1.0),
-            Self::Arrival => ("Llegada del agua", "min", 1.0 / MIN),
+            Self::Arrival => ("Llegada de 5 cm de agua", "min", 1.0 / MIN),
             Self::Hazard => ("Peligrosidad", "", 1.0),
             Self::Difference => ("Diferencia de tirante máximo", "m", 1.0),
         }

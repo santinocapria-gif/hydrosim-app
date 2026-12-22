@@ -85,8 +85,8 @@ pub struct Affected {
     /// Tirante máximo en las celdas que lo rodean (m).
     pub depth: f64,
     pub hazard: Hazard,
-    /// Primera llegada de agua (s).
-    pub arrival: f64,
+    /// Primera vez que hay 5 cm de agua (s); `None` si no llega a tanto.
+    pub arrival: Option<f64>,
     /// Centro aproximado.
     pub at: [f64; 2],
 }
@@ -146,12 +146,13 @@ pub fn affected_buildings(run: &Run, buildings: &[Geometry], min: f64) -> HsResu
                     index,
                     depth: 0.0,
                     hazard,
-                    arrival: f64::INFINITY,
+                    arrival: None,
                     at: [0.5 * (x0 + x1), 0.5 * (y0 + y1)],
                 });
                 e.depth = e.depth.max(depth.data[k] as f64);
                 e.hazard = e.hazard.max(hazard);
-                e.arrival = e.arrival.min(arrival.data[k] as f64);
+                let t = Some(arrival.data[k] as f64).filter(|t| t.is_finite());
+                e.arrival = [e.arrival, t].into_iter().flatten().reduce(f64::min);
             }
         }
         out.extend(found);

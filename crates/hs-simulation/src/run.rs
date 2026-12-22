@@ -129,7 +129,11 @@ pub fn run(
         let k = times.len();
         let from = (k - 1) as f64 * m.output_every_s;
         for r in 1..=rows {
-            let t = (from + m.output_every_s * r as f64 / rows as f64).min(m.duration_s);
+            let mut t = from + m.output_every_s * r as f64 / rows as f64;
+            // Sin un instante de más por el redondeo de los múltiplos.
+            if t > m.duration_s - 1e-6 * m.output_every_s {
+                t = m.duration_s;
+            }
             if t <= e.surface().time() {
                 continue;
             }

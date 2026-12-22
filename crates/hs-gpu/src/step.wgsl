@@ -755,7 +755,12 @@ fn track_pass(
         let s = state[c];
         let h = meters(s.x);
         var top = peaks[c];
-        top.depth = max(top.depth, h + bitcast<f32>(s.w));
+        let depth = h + bitcast<f32>(s.w);
+        top.depth = max(top.depth, depth);
+        // `ARRIVAL_DEPTH`.
+        if depth >= 0.05 && top.arrival < 0.0 {
+            top.arrival = clock.start + clock.elapsed;
+        }
         if h >= p.h_dry {
             let q = vec2(bitcast<f32>(s.y), bitcast<f32>(s.z));
             let v = q / h;
@@ -766,9 +771,6 @@ fn track_pass(
             // Tirante mínimo para el número de Froude: `FROUDE_DEPTH`.
             if h >= 0.01 {
                 top.froude = max(top.froude, speed / wave);
-            }
-            if top.arrival < 0.0 {
-                top.arrival = clock.start + clock.elapsed;
             }
             // Los positivos ordenan igual como enteros; un valor no finito
             // queda por encima de todos.

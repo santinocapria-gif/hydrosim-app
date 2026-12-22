@@ -368,10 +368,16 @@ fn convert(doc: &CadDocument, e: &EntityType, tol: f64, depth: usize, d: &mut Ca
                 std::f64::consts::TAU
             };
             let ocs_c = ocs_center(a.center);
-            let v = arc_points([0.0, 0.0], a.radius, a.start_angle, a.start_angle + sweep, tol)
-                .iter()
-                .map(|p| ocs_to_wcs(a.normal, [ocs_c[0] + p[0], ocs_c[1] + p[1], ocs_c[2]]))
-                .collect();
+            let v = arc_points(
+                [0.0, 0.0],
+                a.radius,
+                a.start_angle,
+                a.start_angle + sweep,
+                tol,
+            )
+            .iter()
+            .map(|p| ocs_to_wcs(a.normal, [ocs_c[0] + p[0], ocs_c[1] + p[1], ocs_c[2]]))
+            .collect();
             push(Geometry::LineString(v), false);
         }
         EntityType::Insert(ins) => {

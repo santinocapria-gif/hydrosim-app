@@ -125,7 +125,7 @@
   #if d.edificios.filas.len() > 0 {
     figure(
       tabla(
-        ("Edificio", "Este (m)", "Norte (m)", "Tirante máx. (m)", "Clase", "Llegada"),
+        ("Edificio", "Este (m)", "Norte (m)", "Tirante máx. (m)", "Clase", "Con 5 cm a los"),
         d.edificios.filas,
       ),
       caption: d.edificios.titulo,

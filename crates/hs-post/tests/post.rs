@@ -112,7 +112,7 @@ fn hazard_and_buildings() {
     // El agua se acumula contra la pared oeste, aguas arriba.
     let max = r.load(Field::MaxDepth).unwrap();
     assert!(a[0].depth >= max.get(14, 10).unwrap() as f64 - 1e-9);
-    assert!(a[0].arrival < 600.0 && a[0].hazard == Hazard::H1);
+    assert!(a[0].arrival.is_some_and(|t| t < 600.0) && a[0].hazard == Hazard::H1);
     assert_eq!(a[0].at, [X0 + 35.0, Y0 + 20.0]);
     // Con un umbral mayor que el tirante no hay ninguno.
     assert!(affected_buildings(&r, &shapes, 5.0).unwrap().is_empty());

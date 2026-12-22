@@ -516,7 +516,7 @@ impl Report<'_> {
                     num(a.at[1], 1),
                     num(a.depth, 2),
                     a.hazard.label(),
-                    duration(a.arrival)
+                    a.arrival.map_or("—".into(), duration)
                 ])
             })
             .collect();

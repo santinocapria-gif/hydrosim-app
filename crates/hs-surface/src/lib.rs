@@ -23,4 +23,6 @@ mod inertial;
 mod solver;
 
 pub use hs_model::surface::{BoundaryCondition as Boundary, Equations, RatingCurve, TimeSeries};
-pub use solver::{Diagnostics, Extremes, FROUDE_DEPTH, G, Order, Params, Solver, SurfaceMaterial};
+pub use solver::{
+    ARRIVAL_DEPTH, Diagnostics, Extremes, FROUDE_DEPTH, G, Order, Params, Solver, SurfaceMaterial,
+};

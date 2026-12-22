@@ -63,7 +63,7 @@ pub struct Extremes {
     pub speed: Vec<f64>,
     /// Tirante por velocidad (m²/s), simultáneos.
     pub depth_speed: Vec<f64>,
-    /// Primer instante con agua en movimiento (s); NaN si nunca.
+    /// Primer instante con al menos [`ARRIVAL_DEPTH`] de agua (s); NaN si nunca.
     pub arrival: Vec<f64>,
     /// Número de Froude con al menos [`FROUDE_DEPTH`] de agua.
     pub froude: Vec<f64>,
@@ -72,6 +72,10 @@ pub struct Extremes {
 /// Tirante desde el que se registra el número de Froude (m): en láminas más
 /// finas no dice nada del flujo principal.
 pub const FROUDE_DEPTH: f64 = 0.01;
+
+/// Tirante desde el que se considera que llegó el agua (m). Con lluvia, la
+/// primera gota moja todo a la vez y no dice nada.
+pub const ARRIVAL_DEPTH: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Diagnostics {
@@ -1193,7 +1197,11 @@ impl Solver {
                 for i in range {
                     let c = j * nx + i;
                     let q = &u[c];
-                    d[i] = d[i].max(q.h + retained[c]);
+                    let depth = q.h + retained[c];
+                    d[i] = d[i].max(depth);
+                    if depth >= ARRIVAL_DEPTH && a[i].is_nan() {
+                        a[i] = t;
+                    }
                     if q.h >= h_dry {
                         let (x, y) = velocity(q, h_dry);
                         let v = norm(x, y);
