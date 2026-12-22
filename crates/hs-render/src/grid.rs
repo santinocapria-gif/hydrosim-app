@@ -33,7 +33,11 @@ pub(crate) struct GridLayer {
     pub dx: f32,
     /// Esquina noroeste en coordenadas locales.
     pub corner: [f32; 2],
+    /// Cotas más baja y más alta del fondo.
+    z: [f32; 2],
     states: [wgpu::Texture; 2],
+    /// Tirante más grande de cada textura.
+    depth: [f32; 2],
     keys: [Option<u64>; 2],
     /// Qué textura es el primer instante.
     first: usize,
@@ -43,7 +47,7 @@ pub(crate) struct GridLayer {
     pub particle_group: wgpu::BindGroup,
 }
 
-fn texture(
+pub(crate) fn texture(
     device: &wgpu::Device,
     size: (u32, u32),
     format: wgpu::TextureFormat,
@@ -65,17 +69,43 @@ fn texture(
     })
 }
 
-fn upload(queue: &wgpu::Queue, t: &wgpu::Texture, data: &[u8]) {
-    queue.write_texture(
-        t.as_image_copy(),
-        data,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(data.len() as u32 / t.height()),
-            rows_per_image: None,
-        },
-        t.size(),
-    );
+/// Sube una textura por franjas: `row` agrega cada fila. De una sola vez, una
+/// malla grande pasaría el tamaño máximo de un buffer.
+pub(crate) fn upload<T: bytemuck::Pod>(
+    queue: &wgpu::Queue,
+    t: &wgpu::Texture,
+    mut row: impl FnMut(usize, &mut Vec<T>),
+) {
+    const ROWS: u32 = 256;
+    let mut data = Vec::new();
+    for from in (0..t.height()).step_by(ROWS as usize) {
+        let rows = ROWS.min(t.height() - from);
+        data.clear();
+        for j in from..from + rows {
+            row(j as usize, &mut data);
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: from,
+                    z: 0,
+                },
+                ..t.as_image_copy()
+            },
+            bytemuck::cast_slice(&data),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(t.width() * size_of::<T>() as u32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: t.width(),
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }
 
 impl GridLayer {
@@ -134,15 +164,17 @@ impl GridLayer {
     ) -> Self {
         let size = (g.nx as u32, g.ny as u32);
         let bed = texture(device, size, wgpu::TextureFormat::R32Float, "bed");
-        let z: Vec<f32> = g
-            .bed
-            .iter()
-            .map(|z| match z.is_nan() {
-                true => -1e30,
-                false => (*z as f64 - frame.z_ref) as f32,
-            })
-            .collect();
-        upload(queue, &bed, bytemuck::cast_slice(&z));
+        let mut z = [f32::INFINITY, f32::NEG_INFINITY];
+        upload(queue, &bed, |j, row: &mut Vec<f32>| {
+            row.extend(g.bed[j * g.nx..][..g.nx].iter().map(|b| {
+                if b.is_nan() {
+                    return -1e30;
+                }
+                let b = (*b as f64 - frame.z_ref) as f32;
+                z = [z[0].min(b), z[1].max(b)];
+                b
+            }));
+        });
         let states =
             [(); 2].map(|_| texture(device, size, wgpu::TextureFormat::Rgba32Float, "state"));
         let views = [&bed, &states[0], &states[1]].map(|t| t.create_view(&Default::default()));
@@ -197,6 +229,8 @@ impl GridLayer {
                 (g.origin[1] - frame.origin_xy.1) as f32,
             ],
             states,
+            z,
+            depth: [0.0; 2],
             keys: [None; 2],
             first: 0,
             groups,
@@ -257,12 +291,24 @@ impl GridLayer {
     }
 
     fn put(&mut self, queue: &wgpu::Queue, slot: usize, s: State) {
-        upload(queue, &self.states[slot], bytemuck::cast_slice(s.cells));
+        let n = self.nx as usize;
+        let mut depth = 0f32;
+        upload(queue, &self.states[slot], |j, row: &mut Vec<[f32; 4]>| {
+            let cells = &s.cells[j * n..][..n];
+            depth = cells.iter().fold(depth, |h, c| h.max(c[0]));
+            row.extend_from_slice(cells);
+        });
+        self.depth[slot] = depth;
         self.keys[slot] = Some(s.key);
     }
 
     pub fn has_state(&self) -> bool {
         self.keys[self.first].is_some()
+    }
+
+    /// Cotas entre las que hay algo para dibujar.
+    pub fn z_range(&self) -> [f32; 2] {
+        [self.z[0], self.z[1] + self.depth[0].max(self.depth[1])]
     }
 
     pub fn group(&self) -> &wgpu::BindGroup {

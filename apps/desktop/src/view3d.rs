@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use uuid::Uuid;
 
-/// Vértices por lado de la malla del terreno.
-const MAX_SIDE: usize = 1024;
+/// Puntos por lado del terreno: 8192 ocupan 256 MB de la placa.
+const MAX_SIDE: usize = 8192;
 /// Tramos de línea apoyados en el terreno, como máximo.
 const MAX_SEGMENTS: usize = 300_000;
 const WATER: [f32; 4] = [0.20, 0.55, 0.93, 0.95];
@@ -395,8 +395,10 @@ fn sync(app: &mut AppState, rs: &egui_wgpu::RenderState, id: Uuid, terrain: &Arc
     let scene = v.scene.get_or_insert_with(|| Scene::new(device, queue));
     if v.terrain != Some(id) || v.mesh.is_none() {
         if v.mesh.is_none() || v.geometry.as_ref().is_none_or(|g| g.terrain != id) {
-            let m = TerrainMesh::from_raster(terrain, MAX_SIDE);
-            scene.set_terrain(device, &m);
+            let m = TerrainMesh::from_raster(terrain, Scene::max_side(device).min(MAX_SIDE));
+            if let Err(e) = scene.set_terrain(device, queue, &m) {
+                errors.push(e.to_string());
+            }
             v.mesh = Some(m);
         }
         if let Some(m) = &v.mesh {
@@ -740,7 +742,7 @@ pub(crate) fn view(app: &mut AppState, ui: &mut egui::Ui, rs: Option<&egui_wgpu:
     };
     if mesh.step > 1 {
         ui.label(muted(format!(
-            "Terreno dibujado con 1 de cada {} celdas; el fondo del modelo, completo.",
+            "Terreno dibujado con 1 de cada {} celdas como máximo; el fondo del modelo, completo.",
             mesh.step
         )));
     }

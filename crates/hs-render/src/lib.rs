@@ -8,6 +8,7 @@ pub mod colormap;
 pub mod grid;
 pub mod scene;
 pub mod terrain_mesh;
+mod tiles;
 
 pub use camera::OrbitCamera;
 pub use grid::{GridView, PARTICLES, State};

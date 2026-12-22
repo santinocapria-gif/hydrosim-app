@@ -7,7 +7,7 @@ use hs_render::{
     GridView, LocalFrame, OrbitCamera, Overlay, PARTICLES, Rod, Scene, State, Style, TerrainMesh,
     Vertex, WaterColor,
 };
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const SIZE: (u32, u32) = (320, 240);
 
@@ -308,9 +308,9 @@ fn the_model_bed_replaces_the_terrain_only_inside_the_mesh() {
     let mut b = Bench::new(20).unwrap();
     // Terreno 40 × 40 más alto que el fondo, con la malla en el centro.
     let geo = GeoTransform::north_up(0.0, 40.0, 1.0);
-    let r = Raster::new(40, 40, geo, None, vec![12.0; 1600]).unwrap();
+    let r = Arc::new(Raster::new(40, 40, geo, None, vec![12.0; 1600]).unwrap());
     let mesh = TerrainMesh::from_raster(&r, 64);
-    b.scene.set_terrain(device, &mesh);
+    b.scene.set_terrain(device, queue, &mesh).unwrap();
     let mut bed = vec![10.0; 400];
     bed[10 * 20 + 10] = f32::NAN;
     let g = GridView {
@@ -510,4 +510,81 @@ fn million_cells() {
         t.elapsed().as_secs_f64() * 50.0,
         upload * 50.0
     );
+}
+
+/// Terreno ondulado de 3000 × 3000 puntos visto a ras: entran varios niveles de
+/// detalle y entre ellos no asoma el fondo.
+#[test]
+fn large_terrain_has_detail_up_close_and_no_cracks() {
+    let Some((device, queue)) = gpu() else { return };
+    const N: usize = 3000;
+    let mut data: Vec<f32> = (0..N * N)
+        .map(|k| {
+            let (i, j) = ((k % N) as f32, (k / N) as f32);
+            100.0 + 6.0 * (i * 0.05).sin() + 6.0 * (j * 0.037).cos() + 2.0 * (i * 0.9 + j).sin()
+        })
+        .collect();
+    // Un pozo sin dato de 40 m y una torre de una sola celda.
+    for j in 1500..1540 {
+        data[j * N + 1500..][..40].fill(f32::NAN);
+    }
+    let tower = 1450 * N + 1451;
+    data[tower] = 160.0;
+    let geo = GeoTransform::north_up(0.0, N as f64, 1.0);
+    let mut r = Raster::new(N, N, geo, None, data).unwrap();
+    let mesh = TerrainMesh::from_raster(&Arc::new(r.clone()), 8192);
+    assert_eq!(mesh.step, 1);
+    let mut scene = Scene::new(device, queue);
+    scene.set_terrain(device, queue, &mesh).unwrap();
+    let style = Style {
+        background: [1.0, 0.0, 1.0],
+        ..Style::default()
+    };
+    let draw = |scene: &mut Scene, c: &OrbitCamera| {
+        scene.render(device, queue, SIZE, c, &style, [0.0; 2]);
+        scene.read_pixels(device, queue).unwrap().1
+    };
+    let empty = |p: &[u8]| p[0] > 200 && p[1] < 60 && p[2] > 200;
+    let mut c = OrbitCamera::framing(N as f32);
+    c.target = Vec3::new(300.0, 300.0, 10.0);
+    for (pitch, distance) in [(0.35, 150.0), (0.6, 500.0), (1.2, 900.0), (0.45, 900.0)] {
+        for yaw in [0.0, 0.8, 2.0, 4.0] {
+            (c.pitch, c.distance, c.yaw) = (pitch, distance, yaw);
+            let px = draw(&mut scene, &c);
+            // Por debajo del horizonte, todo es terreno.
+            let vp = c.view_proj(SIZE.0 as f32 / SIZE.1 as f32).inverse();
+            for (k, p) in px.chunks_exact(4).enumerate() {
+                let (x, y) = (k as u32 % SIZE.0, k as u32 / SIZE.0);
+                let ndc = |a: u32, n: u32| (a as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+                let at = |z| vp.project_point3(Vec3::new(ndc(x, SIZE.0), -ndc(y, SIZE.1), z));
+                let (a, b) = (at(0.0), at(1.0));
+                let hit = a + (b - a) * (a.z / (a.z - b.z));
+                let hole = hit.x.abs() < 130.0 && hit.y.abs() < 130.0;
+                if a.z > b.z && hit.x.abs().max(hit.y.abs()) < 1400.0 && !hole {
+                    assert!(!empty(p), "grieta en {x},{y} con {pitch} {distance} {yaw}");
+                }
+            }
+        }
+    }
+    // El pozo se ve vacío.
+    c.target = Vec3::new(20.0, -20.0, 0.0);
+    (c.pitch, c.distance, c.yaw) = (89f32.to_radians(), 200.0, 0.0);
+    let px = draw(&mut scene, &c);
+    let mid = (SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) as usize * 4;
+    assert!(empty(&px[mid..]));
+    assert!(!empty(&px[..4]));
+    // La torre de una celda se ve de cerca, y sólo donde está.
+    c.target = Vec3::new(-48.5, 49.5, 40.0);
+    (c.pitch, c.distance, c.yaw) = (5f32.to_radians(), 60.0, 0.0);
+    let px = draw(&mut scene, &c);
+    // Otra celda conserva el rango de cotas, que da los colores.
+    r.data[tower] = 100.0;
+    r.data[0] = 160.0;
+    let bare = TerrainMesh::from_raster(&Arc::new(r), 8192);
+    scene.set_terrain(device, queue, &bare).unwrap();
+    let without = draw(&mut scene, &c);
+    assert!(!near(Bench::pixel(&px, mid), Bench::pixel(&without, mid)));
+    for side in [mid - 40, mid + 40] {
+        assert_eq!(px[side..][..4], without[side..][..4]);
+    }
 }
