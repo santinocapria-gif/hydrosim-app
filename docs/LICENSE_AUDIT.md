@@ -34,6 +34,18 @@ Contexto: uso personal, no comercial, distribución no prevista. Aun así se man
 | Triangle (mallador) | No libre para uso comercial | [P] | **No usar** | — | ⛔ |
 | Gmsh | GPL | [P] | Sólo externo | — | ⛔ en binario |
 
+### Datos de validación
+Procedencia y atribución completas en `validation/README.md`.
+
+| Datos | Licencia | Verificación | Uso | Estado |
+|---|---|---|---|---|
+| Casos 2D de la Environment Agency (entradas) | OGL v3.0 | [V] registro de Benchmark1d2d | En el repositorio, con atribución | ✅ |
+| Resultados de HEC-RAS, TELEMAC-2D, ANUGA y LISFLOOD-FP (Benchmark1d2d) | Apache-2.0 | [V] LICENSE | En el repositorio. Son números, no código: la GPL de TELEMAC y LISFLOOD no los alcanza | ✅ |
+| ANUGA, resultados del caso EA 4 | Apache-2.0 | [V] LICENSE | En el repositorio | ✅ |
+| Rubinato et al., intercambio por boca de cámara | CC BY 4.0 | [V] registro de Benchmark1d2d | En el repositorio, con atribución | ✅ |
+| Monai (CRIEPI) y Merewether (WRL, UNSW) | Sin licencia general | [V] repositorio de ANUGA | Se bajan aparte, no se redistribuyen | ⚠️ sólo local |
+| Informe SC120002 | Todos los derechos reservados | [V] | No se copia nada | ⛔ |
+
 ## Procedimiento continuo
 1. `cargo-deny` en CI con lista blanca: MIT, Apache-2.0, BSD-2/3, ISC, Zlib, MPL-2.0, Unicode-3.0, dominio público/Unlicense/CC0.
 2. Toda dependencia nueva se agrega a esta tabla en el mismo commit.

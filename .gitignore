@@ -3,3 +3,4 @@
 *.rpt
 *.out
 !examples/**/*.inp
+/validation/external/

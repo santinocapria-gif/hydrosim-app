@@ -16,6 +16,7 @@ members = [
     "crates/hs-surface",
     "crates/hs-coupling",
     "crates/hs-simulation",
+    "crates/hs-validation",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -44,6 +45,7 @@ hs-mesh = { path = "crates/hs-mesh" }
 hs-surface = { path = "crates/hs-surface" }
 hs-coupling = { path = "crates/hs-coupling" }
 hs-simulation = { path = "crates/hs-simulation" }
+hs-validation = { path = "crates/hs-validation" }
 
 anyhow = "1"
 thiserror = "2"
