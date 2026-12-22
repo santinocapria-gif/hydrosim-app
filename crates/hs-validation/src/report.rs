@@ -1,6 +1,6 @@
 //! Informe en Markdown.
 
-use crate::{Kind, Outcome, Table, num, sci};
+use crate::{Kind, MASS_LIMIT, Outcome, Table, largest, num, sci};
 use std::fmt::Write;
 
 fn table(o: &mut String, t: &Table) {
@@ -85,12 +85,13 @@ pub fn details(all: &[Outcome], charts: &str) -> String {
 /// Error de volumen de todas las corridas de superficie.
 pub fn mass(all: &[Outcome]) -> String {
     let runs: Vec<f64> = all.iter().flat_map(|c| c.mass.iter().copied()).collect();
-    let worst = runs.iter().copied().fold(0.0, f64::max);
+    let worst = largest(runs.iter().copied());
     format!(
         "En las {} corridas de la batería, el mayor error relativo de volumen de la superficie fue \
-         {}.\n",
+         {}. Un caso con más de {} no cumple.\n",
         num(runs.len() as f64, 0),
-        sci(worst)
+        sci(worst),
+        sci(MASS_LIMIT)
     )
 }
 

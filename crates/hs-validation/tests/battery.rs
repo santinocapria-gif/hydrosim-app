@@ -18,10 +18,8 @@ fn quick_cases_pass() {
                 c.id, k.what, k.value, k.limit
             ));
         }
-        for m in &o.mass {
-            if *m > 1e-8 {
-                failed.push(format!("{}: error de volumen {m:e}", c.id));
-            }
+        if !o.conserves() {
+            failed.push(format!("{}: error de volumen {:?}", c.id, o.mass));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

@@ -160,19 +160,22 @@ pub fn fetch() -> Result<usize> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
+        // Con otro nombre hasta comprobarlo: una bajada cortada no queda como dato.
+        let part = path.with_extension("part");
         let status = Command::new("curl")
             .args(["-sSfL", "--retry", "3", "-o"])
-            .arg(&path)
+            .arg(&part)
             .arg(&url)
             .status()
             .context("no se pudo ejecutar curl")?;
         if !status.success() {
             bail!("no se pudo bajar {url}");
         }
-        if sum(&path).as_ref() != Some(&expected) {
-            std::fs::remove_file(&path)?;
+        if sum(&part).as_ref() != Some(&expected) {
+            std::fs::remove_file(&part)?;
             bail!("{url} no es el archivo esperado (suma distinta)");
         }
+        std::fs::rename(&part, &path)?;
         fetched += 1;
     }
     Ok(fetched)

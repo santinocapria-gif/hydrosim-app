@@ -237,7 +237,9 @@ fn network_rods(
             .copied()
             .filter(|z| z.is_finite())
     };
-    let find = |id: u32| n.nodes.iter().position(|k| k.id == id);
+    let index: std::collections::HashMap<u32, usize> =
+        n.nodes.iter().enumerate().map(|(k, q)| (q.id, k)).collect();
+    let find = |id: u32| index.get(&id).copied();
     let rod = |a: [f32; 3], b: [f32; 3], radius: f64, min_px: f32, color| Rod {
         a,
         b,

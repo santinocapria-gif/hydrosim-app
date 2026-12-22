@@ -82,6 +82,9 @@ fn main() -> Result<()> {
             let mark = if k.ok { " " } else { "✗" };
             println!("  {mark} {}: {} (límite: {})", k.what, k.value, k.limit);
         }
+        if !o.conserves() {
+            println!("  ✗ error relativo de volumen por corrida: {:?}", o.mass);
+        }
         if !a.cases.is_empty() {
             for t in &o.tables {
                 println!("  {}\n    {}", t.title, t.header.join(" | "));

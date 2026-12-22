@@ -7,7 +7,7 @@
 use crate::ea::{Setup, setup2, setup4, setup5};
 use crate::exact::{BOWL, bowl};
 use crate::model::{Probe, mass_error, solver};
-use crate::{Kind, Outcome, Table, num};
+use crate::{Kind, Outcome, Table, largest, num};
 use anyhow::Result;
 use hs_mesh::Grid;
 use hs_surface::Params;
@@ -158,7 +158,7 @@ pub fn larger_cells() -> Result<Outcome> {
             &worse,
             points.len(),
         );
-        let most = |g: &[Gap], k: usize| g.iter().flatten().map(|d| d[k]).fold(0.0, f64::max);
+        let most = |g: &[Gap], k: usize| largest(g.iter().flatten().map(|d| d[k]));
         let part = mixed.active_cells() as f64 / fine.active_cells() as f64;
         t.rows.push(vec![
             id.into(),

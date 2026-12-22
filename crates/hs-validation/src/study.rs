@@ -42,15 +42,15 @@ fn arrival(p: &Probe) -> f64 {
     p.depth.first_above(0.05).unwrap_or(f64::NAN) / 60.0
 }
 
+/// Diferencia media en los puntos; inválida si alguno queda seco.
 fn mean_abs(a: &Run, b: &Run, f: impl Fn(&Probe) -> f64) -> f64 {
     let v: Vec<f64> = a
         .probes
         .iter()
         .zip(&b.probes)
         .map(|(a, b)| (f(a) - f(b)).abs())
-        .filter(|d| !d.is_nan())
         .collect();
-    v.iter().sum::<f64>() / v.len().max(1) as f64
+    v.iter().sum::<f64>() / v.len() as f64
 }
 
 pub fn convergence() -> Result<Outcome> {

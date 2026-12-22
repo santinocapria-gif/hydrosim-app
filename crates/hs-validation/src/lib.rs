@@ -69,6 +69,10 @@ impl Table {
     }
 }
 
+/// Error relativo de volumen admitido en la superficie: la tolerancia del
+/// programa para una corrida sin red.
+pub const MASS_LIMIT: f64 = 1e-8;
+
 /// Resultado de un caso.
 #[derive(Debug, Clone)]
 pub struct Outcome {
@@ -127,9 +131,26 @@ impl Outcome {
             .push(text.split_whitespace().collect::<Vec<_>>().join(" "));
     }
 
+    /// Cumple los criterios del caso y ninguna corrida crea ni pierde agua.
     pub fn passed(&self) -> bool {
-        self.checks.iter().all(|c| c.ok)
+        self.checks.iter().all(|c| c.ok) && self.conserves()
     }
+
+    pub fn conserves(&self) -> bool {
+        largest(self.mass.iter().copied()) <= MASS_LIMIT
+    }
+}
+
+/// El mayor valor. Un resultado inválido (NaN) se devuelve tal cual: con
+/// `f64::max` pasaría por cumplido.
+pub fn largest(v: impl IntoIterator<Item = f64>) -> f64 {
+    v.into_iter().fold(0.0, |a: f64, b| {
+        if a.is_nan() || b.is_nan() {
+            f64::NAN
+        } else {
+            a.max(b)
+        }
+    })
 }
 
 /// Notación científica corta.
@@ -183,3 +204,26 @@ pub const CASES: &[Case] = &[
     case("convergencia", study::convergence, false, false),
     case("sensibilidad", study::sensitivity, false, false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_value_is_not_hidden_by_the_largest() {
+        assert_eq!(largest([1.0, 3.0, 2.0]), 3.0);
+        assert!(largest([1.0, f64::NAN, 2.0]).is_nan());
+        assert!(largest([f64::NAN]).is_nan());
+    }
+
+    #[test]
+    fn a_run_that_loses_water_does_not_pass() {
+        let mut o = Outcome::new("a", "Caso", Kind::Exact, "");
+        o.mass.push(1e-14);
+        assert!(o.passed());
+        o.mass.push(1e-3);
+        assert!(!o.passed());
+        o.mass = vec![f64::NAN];
+        assert!(!o.passed());
+    }
+}

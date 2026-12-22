@@ -587,11 +587,13 @@ pub fn local_inertial() -> Result<Outcome> {
         let (mut bad, mut n) = (Vec::new(), 0);
         let mut worst = [0.0f64; 2];
         for (k, p) in own.iter().enumerate() {
-            let (Some(a), Some(b)) = (p.level.max(), theirs[k].max()) else {
+            if p.level.max().is_none() && theirs[k].max().is_none() {
                 continue;
-            };
+            }
             n += 1;
-            let f = full[k].level.max().unwrap_or(f64::NAN);
+            // Seco: cuenta como agua a la cota del terreno.
+            let [a, b, f] =
+                [&p.level, &theirs[k], &full[k].level].map(|s| s.max().unwrap_or(p.bed));
             let slack = (0.05 * (b - p.bed)).max(0.02);
             if (a - b).abs() > slack || (slow && (a - f).abs() > slack) {
                 bad.push((k + 1).to_string());

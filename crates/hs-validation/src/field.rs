@@ -1,7 +1,7 @@
 //! Inundaciones reales con marcas de agua relevadas.
 
 use crate::model::{mass_error, solver};
-use crate::{Kind, Outcome, Table, data, num};
+use crate::{Kind, Outcome, Table, data, largest, num};
 use anyhow::{Context, Result};
 use hs_mesh::{Grid, MeshInput, build};
 use hs_model::vector::Geometry;
@@ -120,11 +120,7 @@ pub fn merewether() -> Result<Outcome> {
             num(m[5], 2),
         ]);
     }
-    let worst = |v: &dyn Fn(usize) -> f64| {
-        (0..marks.len())
-            .map(v)
-            .fold(0.0f64, |a, b| if b.is_nan() { f64::NAN } else { a.max(b) })
-    };
+    let worst = |v: &dyn Fn(usize) -> f64| largest((0..marks.len()).map(v));
     let fine = &levels[2];
     o.at_most(
         "Mayor diferencia con las marcas, 1 m",

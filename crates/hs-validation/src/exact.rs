@@ -5,7 +5,7 @@
 //! no lo adornan.
 
 use crate::model::{mass_error, solver};
-use crate::{Kind, Outcome, Table, num, sci};
+use crate::{Kind, Outcome, Table, largest, num, sci};
 use anyhow::Result;
 use hs_mesh::{Grid, Side};
 use hs_surface::{Boundary, G, Order, Params, Solver, TimeSeries};
@@ -59,7 +59,7 @@ pub fn lake_at_rest() -> Result<Outcome> {
         let mut s = solver(&g, p, vec![])?;
         s.set_state(|c| [(500.6 - g.z[c]).max(0.0), 0.0, 0.0]);
         s.run_until(200.0);
-        worst = (0..g.len()).map(|c| s.speed(c)).fold(worst, f64::max);
+        worst = largest((0..g.len()).map(|c| s.speed(c)).chain([worst]));
         o.mass.push(mass_error(&s));
     }
     o.check(
@@ -289,9 +289,7 @@ fn macdonald_run(
     s.set_state(|c| [h(g.center(c)[0]), 0.0, 0.0]);
     s.run_until(6000.0);
     let mean = (0..n).map(|c| h(g.center(c)[0])).sum::<f64>() / n as f64;
-    let eq = (n / 10..n)
-        .map(|c| (s.velocity(c)[0] * s.depth(c) - q).abs() / q)
-        .fold(0.0, f64::max);
+    let eq = largest((n / 10..n).map(|c| (s.velocity(c)[0] * s.depth(c) - q).abs() / q));
     Ok([l1_depth(&s, &g, &h) / mean, eq, mass_error(&s)])
 }
 
@@ -466,7 +464,7 @@ pub fn curb() -> Result<Outcome> {
             let h = s.depth(c);
             let e = h + (q / h).powi(2) / (2.0 * G) - top;
             let error = (e - head) / head;
-            worst = worst.max(error.abs());
+            worst = largest([worst, error.abs()]);
             o.mass.push(mass_error(&s));
             t.rows.push(vec![
                 num(top, 2),
@@ -482,7 +480,7 @@ pub fn curb() -> Result<Outcome> {
         let mut s = solver(&g, second(), vec![closed, Boundary::FreeFall])?;
         s.set_state(|c| [if c < wall { top - 0.01 } else { 0.0 }, 0.0, 0.0]);
         s.run_until(600.0);
-        dry = dry.max((wall..n).map(|c| s.depth(c)).sum::<f64>() * dx);
+        dry = largest([dry, (wall..n).map(|c| s.depth(c)).sum::<f64>() * dx]);
     }
     o.at_most(
         "Error de la carga sobre el coronamiento",
@@ -615,9 +613,7 @@ pub fn thin_film() -> Result<Outcome> {
     ];
     let mut s = solver(&g, second(), b)?;
     s.run_until(7200.0);
-    let worst = (2..58)
-        .map(|c| (s.depth(c) / hn - 1.0).abs())
-        .fold(0.0, f64::max);
+    let worst = largest((2..58).map(|c| (s.depth(c) / hn - 1.0).abs()));
     o.at_most("Error máximo de tirante", worst * 100.0, 0.5, 3, "%");
     o.mass.push(mass_error(&s));
     Ok(o)
