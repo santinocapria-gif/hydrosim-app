@@ -22,14 +22,18 @@ Contexto: uso personal, no comercial, distribución no prevista. Aun así se man
 | Dependencias de acadrust: nom, oem_cp, phf, byteorder, encoding_rs, memmap2, ryu, whichever | MIT / Apache-2.0 / BSD-3 (encoding_rs) / BSL-1.0 (ryu, alternativa) | [V] `cargo metadata` | Rust | Aviso | ✅ (Fase 2) |
 | uuid, chrono, clap, anyhow, thiserror, serde_json, tempfile, cc | MIT / Apache-2.0 | [P] | Rust | Aviso | ✅ (Fase 1) |
 | rfd (diálogos nativos) | MIT | [P] | Rust | Aviso | ✅ (Fase 1) |
-| Typst | Apache-2.0 | [P] | Rust | Aviso, NOTICE | ✅ |
+| typst, typst-pdf, typst-layout 0.15.1 (`hs-report`) | Apache-2.0 | [V] `cargo metadata` | Rust | Aviso, NOTICE | ✅ (Fase 8) |
+| typst-assets 0.15.1: fuentes Libertinus Serif, New Computer Modern, DejaVu Sans Mono; Foxit; perfiles ICC | Apache-2.0; las fuentes, OFL-1.1, GUST y Bitstream Vera/Arev; Foxit, BSD-3 | [V] `NOTICE` del crate | Incluidas en el binario | Avisos. La OFL no alcanza a los documentos hechos con la fuente | ✅ (Fase 8) |
+| resvg, usvg 0.47 | Apache-2.0 / MIT | [V] `cargo metadata` | Rust | Aviso | ✅ (Fase 8) |
+| krilla, hayagriva, codex y demás dependencias de Typst | MIT / Apache-2.0 / BSD / Unicode-3.0 | [V] `cargo metadata` | Rust | Aviso | ✅ (Fase 8) |
+| png, base64 | MIT / Apache-2.0 | [V] `cargo metadata` | Rust | Aviso | ✅ (Fase 8) |
 | WhiteboxTools | MIT | [P] | Evaluar | Aviso | ⚠️ confirmar |
 | SERGHEI | BSD | [V] paper GMD | Sólo referencia | — | ✅ |
 | LISFLOOD-FP | GPL-3 | [P] | **Sólo referencia, no copiar código** | — | ⛔ no integrar |
 | TELEMAC | GPL | [P] | Sólo bibliografía | — | ⛔ no integrar |
 | LibreDWG | GPL-3 | [V] GNU | Sólo proceso externo, último recurso | — | ⚠️ |
 | ODA File Converter | Propietario gratuito | [P] | Herramienta externa instalada por el usuario | Términos ODA | ⚠️ |
-| ffmpeg | LGPL-2.1 / GPL (según build) | [P] | Proceso externo | Usar build LGPL o externo | ⚠️ |
+| ffmpeg | LGPL-2.1 / GPL (según build) | [P] | Proceso externo que instala el usuario | Ninguna: no se distribuye ni se enlaza | ✅ (Fase 8) |
 | Qt (si se adopta) | LGPL-3 | [P] | Dinámico | Enlace dinámico, permitir reemplazo | sólo si se cambia UI |
 | Triangle (mallador) | No libre para uso comercial | [P] | **No usar** | — | ⛔ |
 | Gmsh | GPL | [P] | Sólo externo | — | ⛔ en binario |

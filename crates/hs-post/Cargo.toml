@@ -1,0 +1,24 @@
+[package]
+name = "hs-post"
+description = "Postproceso de corridas: perfiles, caudal por una sección, comparación, peligrosidad, gráficos y CSV."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-gis.workspace = true
+hs-vector.workspace = true
+hs-simulation.workspace = true
+base64 = "0.22"
+png = "0.18"
+
+[dev-dependencies]
+hs-terrain.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

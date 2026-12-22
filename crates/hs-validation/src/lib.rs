@@ -5,6 +5,7 @@
 //! medida. El criterio de cada caso está escrito en el código, no se ajusta al
 //! resultado: si no se cumple, el informe lo dice.
 
+pub use hs_post::num;
 pub mod coupled;
 pub mod data;
 pub mod ea;
@@ -128,14 +129,6 @@ impl Outcome {
     pub fn passed(&self) -> bool {
         self.checks.iter().all(|c| c.ok)
     }
-}
-
-/// Número con coma decimal.
-pub fn num(v: f64, decimals: usize) -> String {
-    if v.is_nan() {
-        return "—".into();
-    }
-    format!("{v:.decimals$}").replace('.', ",")
 }
 
 /// Notación científica corta.

@@ -2,12 +2,10 @@
 
 use crate::num;
 use crate::series::Series;
+use hs_post::chart::{GRID, INK, MUTED, escape, ticks};
 use std::fmt::Write;
 
 const PAPER: &str = "#ffffff";
-const INK: &str = "#1f2328";
-const MUTED: &str = "#656d76";
-const GRID: &str = "#e3e6ea";
 const BAND: &str = "#d3d8de";
 const MODEL: &str = "#1f6feb";
 const MEASURED: &str = "#c2410c";
@@ -36,28 +34,6 @@ pub struct Chart<'a> {
     /// Unidad del eje horizontal y segundos por unidad.
     pub x: (&'a str, f64),
     pub panels: Vec<Panel>,
-}
-
-/// Pasos "redondos": 1, 2 o 5 por una potencia de diez.
-fn ticks(lo: f64, hi: f64, n: f64) -> (Vec<f64>, usize) {
-    let raw = (hi - lo) / n;
-    let p = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
-        .iter()
-        .map(|m| m * p)
-        .find(|s| *s >= raw * 0.999)
-        .unwrap_or(10.0 * p);
-    let first = (lo / step - 1e-6).ceil() as i64;
-    let last = (hi / step + 1e-6).floor() as i64;
-    let decimals = (-step.log10().floor()).max(0.0) as usize;
-    let v = (first..=last).map(|k| k as f64 * step).collect();
-    (v, decimals)
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Tramos continuos de una serie en coordenadas de la figura.
@@ -229,17 +205,6 @@ fn panel(o: &mut String, c: &Chart, p: &Panel, ox: f64, oy: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ticks_are_round_and_inside() {
-        assert_eq!(
-            ticks(0.0, 5.0, 5.0),
-            (vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 0)
-        );
-        let (t, d) = ticks(9.65, 10.38, 4.0);
-        assert_eq!(d, 1);
-        assert!((t[0] - 9.8).abs() < 1e-9 && t.len() == 3, "{t:?}");
-    }
 
     #[test]
     fn dry_gaps_break_the_line() {
