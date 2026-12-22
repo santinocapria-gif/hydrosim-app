@@ -159,6 +159,7 @@ pub(crate) struct TerrainUi {
     jobs: Vec<Receiver<Job>>,
     busy: Vec<String>,
     view2d: View2d,
+    pub(crate) drop: crate::drop_ui::DropUi,
 }
 
 fn spawn(app: &mut AppState, what: &str, f: impl FnOnce() -> Job + Send + 'static) {
@@ -536,6 +537,7 @@ pub(crate) fn remove_layer(app: &mut AppState, id: Uuid) {
     let Some(o) = app.open.as_mut() else { return };
     o.project.terrains.retain(|t| t.id != id);
     app.terrain.cache.remove(&id);
+    app.terrain.drop.forget_terrain(id);
     if app.terrain.active == Some(id) {
         app.terrain.active = o.project.terrains.first().map(|t| t.id);
         app.terrain.view2d.fit_pending = true;
@@ -764,6 +766,10 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     }
     crate::vector_ui::toolbar(app, ui);
     crate::network_ui::toolbar(app, ui);
+    let drop = app.vector.tool == crate::vector_ui::Tool::Drop && !crate::network_ui::editing(app);
+    if drop {
+        crate::drop_ui::status(app, ui);
+    }
     let raster = active_raster(app);
     if let Some((id, r)) = &raster {
         let v = &mut app.terrain.view2d;
@@ -876,6 +882,9 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     crate::network_ui::paint_legend(app, &painter, rect);
     crate::surface_ui::paint_legend(app, &painter, rect);
     crate::post_ui::paint_labels(app, &painter, &xf);
+    if drop {
+        crate::drop_ui::paint(app, ui.ctx(), &painter, &xf);
+    }
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {

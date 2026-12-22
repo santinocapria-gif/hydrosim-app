@@ -234,6 +234,12 @@ pub(crate) fn poll(app: &mut AppState) {
     }
 }
 
+/// Direcciones de drenaje del terreno `id`, si ya se analizó.
+pub(crate) fn flow(app: &AppState, id: Uuid) -> Option<Arc<FlowAnalysis>> {
+    let a = app.hydro.analysis.as_ref().filter(|a| a.terrain == id)?;
+    Some(a.flow.clone())
+}
+
 /// El terreno se quitó del proyecto: su análisis también.
 pub(crate) fn forget_terrain(app: &mut AppState, id: Uuid) {
     let h = &mut app.hydro;

@@ -33,7 +33,7 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 |---|---|---|
 | `hs-hydrology` contra SWMM | 9 juegos de parámetros × 30, 45 y 720 min; al menos 18 casos con escurrimiento parcial | Infiltración = SWMM 5.2.4 (tolerancia 0,1 %; medido ≤ 0,02 %) |
 | `hs-hydrology` a mano | volumen escurrido de material y subcuenca, CN contra P²/(P+S), bloques alternos contra la IDF en cada duración, tablas en SI | Volúmenes verificados por cuenta independiente |
-| `hs-terrain::hydro` | volumen de un pozo a mano, cada celda sale una sola vez, volumen de depresiones = relleno, cuencas que particionan el terreno, polígonos que conservan el área, laderas que salen por el borde | Análisis topográfico consistente |
+| `hs-terrain::hydro` | volumen de un pozo a mano, cada celda sale una sola vez, volumen de depresiones = relleno, cuencas que particionan el terreno, polígonos que conservan el área, laderas que salen por el borde, recorrido de una gota (plano, pozos, borde y huecos) | Análisis topográfico consistente |
 | `hs-project` | migración a v4, hidrología ida y vuelta, rechazo de materiales inexistentes y datos inválidos | No se guardan modelos inconsistentes |
 
 El contraste con SWMM valida la infiltración, no la lluvia neta como predicción de caudal: no hay tránsito.
