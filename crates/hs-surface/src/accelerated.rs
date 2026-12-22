@@ -37,8 +37,8 @@ impl Accelerated {
 }
 
 impl Solver {
-    /// Pasa los pasos hidráulicos a un acelerador. Sólo ecuaciones completas de
-    /// segundo orden.
+    /// Pasa los pasos hidráulicos a un acelerador, para siempre. Si `build`
+    /// falla, el solver queda como estaba.
     pub fn accelerate(
         &mut self,
         build: impl FnOnce(&Setup) -> HsResult<Box<dyn Accelerator>>,
@@ -74,6 +74,7 @@ impl Solver {
             stale: false,
             failure: None,
         });
+        self.drop_scratch();
         self.reload();
         self.health()
     }

@@ -9,7 +9,7 @@
 //! informar la de la celda.
 
 use crate::flux::Flux;
-use crate::solver::{Cell, G, Solver, critical_q, norm, rows_per_task};
+use crate::solver::{Cell, G, Region, Solver, critical_q, norm, rows_per_task};
 use hs_model::surface::BoundaryCondition as Boundary;
 use rayon::prelude::*;
 
@@ -75,6 +75,7 @@ impl Solver {
         let (qx, qy) = (&self.previous.x, &self.previous.y);
         let (nx, ny, dx) = (g.nx, g.ny, g.dx);
         let rows = rows_per_task(nx);
+        let spans = &self.region.faces;
         let face = |a: usize, b: usize, q: f64, sides: f64, across: f64| {
             let (wa, wb) = (g.z[a] + u[a].h, g.z[b] + u[b].h);
             let h = wa.max(wb) - g.z[a].max(g.z[b]);
@@ -100,7 +101,8 @@ impl Solver {
             .enumerate()
             .with_min_len(rows)
             .for_each(|(j, row)| {
-                for (i, f) in row.iter_mut().enumerate().take(nx).skip(1) {
+                for i in spans[j].faces().filter(|i| (1..nx).contains(i)) {
+                    let f = &mut row[i];
                     let b = j * nx + i;
                     let a = b - 1;
                     if !(g.active[a] && g.active[b]) {
@@ -119,7 +121,8 @@ impl Solver {
                 if j == 0 || j == ny {
                     return;
                 }
-                for (i, f) in row.iter_mut().enumerate() {
+                for i in Region::between(spans, j).cells() {
+                    let f = &mut row[i];
                     let b = j * nx + i;
                     let a = b - nx;
                     if !(g.active[a] && g.active[b]) {
@@ -199,14 +202,16 @@ impl Solver {
         let rows = rows_per_task(nx);
         let k = dt / g.dx;
         let (fx, fy, h_dry) = (&self.fx, &self.fy, self.p.h_dry);
-        let clipped: f64 = self
+        let spans = &self.region.cells;
+        let clipped: Vec<f64> = self
             .u
             .par_chunks_mut(nx)
             .enumerate()
             .with_min_len(rows)
             .map(|(j, row)| {
                 let mut clipped = 0.0;
-                for (i, u) in row.iter_mut().enumerate() {
+                for i in spans[j].cells() {
+                    let u = &mut row[i];
                     let c = j * nx + i;
                     if !g.active[c] {
                         continue;
@@ -227,7 +232,7 @@ impl Solver {
                 }
                 clipped
             })
-            .sum();
-        self.diag.clipped_m3 += clipped * g.cell_area();
+            .collect();
+        self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.cell_area();
     }
 }
