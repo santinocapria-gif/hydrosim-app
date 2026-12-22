@@ -187,16 +187,13 @@ pub fn stoker() -> Result<Outcome> {
     Ok(o)
 }
 
-/// Superficie plana que rota en un paraboloide (Thacker, 1981).
-pub fn thacker() -> Result<Outcome> {
-    let mut o = Outcome::new(
-        "thacker",
-        "Plano que rota en un cuenco (Thacker)",
-        Kind::Exact,
-        "El agua gira en un cuenco parabólico sin fricción, con la orilla en movimiento
-         permanente. Se compara tras una vuelta completa.",
-    );
-    let (a, h0, eta, l) = (1.0f64, 0.1f64, 0.5f64, 4.0f64);
+/// Lado del dominio del cuenco (m).
+pub(crate) const BOWL: f64 = 4.0;
+
+/// Una vuelta en el cuenco con la malla de `n` × `n` celdas que devuelva
+/// `mesh`: error relativo de tirante y de balance.
+pub(crate) fn bowl(n: usize, mesh: impl Fn(Grid) -> Grid) -> Result<(f64, f64)> {
+    let (a, h0, eta, l) = (1.0f64, 0.1f64, 0.5f64, BOWL);
     let w = (2.0 * G * h0).sqrt() / a;
     let bed = |x: f64, y: f64| {
         let r2 = (x - l / 2.0).powi(2) + (y - l / 2.0).powi(2);
@@ -208,25 +205,39 @@ pub fn thacker() -> Result<Outcome> {
         (surf - bed(x, y)).max(0.0)
     };
     let period = 2.0 * std::f64::consts::PI / w;
+    let g = mesh(Grid::rectangular(n, n, l / n as f64, 0.0, bed));
+    let mut s = solver(&g, second(), vec![])?;
+    s.set_state(|c| {
+        let [x, y] = g.center(c);
+        [depth(x, y, 0.0), 0.0, eta * w]
+    });
+    let v0 = s.storage();
+    s.run_until(period);
+    let diff: f64 = (0..g.len())
+        .filter(|c| g.active[*c])
+        .map(|c| {
+            let [x, y] = g.center(c);
+            (s.depth(c) - depth(x, y, period)).abs() * g.area(c)
+        })
+        .sum();
+    Ok((diff / v0, mass_error(&s)))
+}
+
+/// Superficie plana que rota en un paraboloide (Thacker, 1981).
+pub fn thacker() -> Result<Outcome> {
+    let mut o = Outcome::new(
+        "thacker",
+        "Plano que rota en un cuenco (Thacker)",
+        Kind::Exact,
+        "El agua gira en un cuenco parabólico sin fricción, con la orilla en movimiento
+         permanente. Se compara tras una vuelta completa.",
+    );
     let cells = [50, 100, 200];
     let mut e = Vec::new();
     for n in cells {
-        let g = Grid::rectangular(n, n, l / n as f64, 0.0, bed);
-        let mut s = solver(&g, second(), vec![])?;
-        s.set_state(|c| {
-            let [x, y] = g.center(c);
-            [depth(x, y, 0.0), 0.0, eta * w]
-        });
-        let v0 = s.storage();
-        s.run_until(period);
-        let diff: f64 = (0..g.len())
-            .map(|c| {
-                let [x, y] = g.center(c);
-                (s.depth(c) - depth(x, y, period)).abs()
-            })
-            .sum();
-        e.push(diff * g.area(c) / v0);
-        o.mass.push(mass_error(&s));
+        let (error, mass) = bowl(n, |g| g)?;
+        e.push(error);
+        o.mass.push(mass);
     }
     o.at_most("Error relativo, 200 × 200", e[2] * 100.0, 3.0, 2, "%");
     let p = order(e[1], e[2]);

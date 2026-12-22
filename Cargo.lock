@@ -2045,6 +2045,7 @@ dependencies = [
  "hs-core",
  "hs-coupling",
  "hs-gis",
+ "hs-gpu",
  "hs-mesh",
  "hs-model",
  "hs-post",

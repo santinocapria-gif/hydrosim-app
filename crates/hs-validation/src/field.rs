@@ -77,6 +77,7 @@ pub fn merewether() -> Result<Outcome> {
             zones: vec![(vec![&road], 1)],
             boundaries: vec![&corner, &outlet],
             perimeter: false,
+            coarsen: None,
         })?;
         let b = vec![
             Boundary::Discharge(TimeSeries::constant(19.7)),

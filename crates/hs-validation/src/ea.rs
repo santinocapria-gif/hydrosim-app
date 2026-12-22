@@ -61,6 +61,7 @@ impl Setup {
             zones: vec![],
             boundaries: vec![&self.line],
             perimeter: false,
+            coarsen: None,
         })?;
         anyhow::ensure!(report.faces[0] > 0, "el borde de entrada no toca la malla");
         Ok(g)

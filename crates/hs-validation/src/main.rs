@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use hs_validation::{CASES, data, report};
+use hs_validation::{CASES, data, model, report};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -17,6 +17,10 @@ struct Args {
     /// Baja los datos de terceros que no se distribuyen con el código.
     #[arg(long)]
     fetch: bool,
+    /// Hace los pasos hidráulicos en la placa de video (o en su emulador), para
+    /// comprobar que concuerda. No sirve para el informe, que es de la CPU.
+    #[arg(long, conflicts_with = "report")]
+    gpu: bool,
     /// Actualiza este informe (`docs/VALIDATION_REPORT.md`). Exige correr todos.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -43,6 +47,11 @@ fn main() -> Result<()> {
     if a.report.is_some() && !a.cases.is_empty() {
         bail!("el informe se arma con todos los casos");
     }
+    if a.gpu {
+        let d = hs_gpu::Device::open()?;
+        println!("Placa de video: {}", d.name());
+        model::use_gpu(true);
+    }
     let ready = data::has_external();
     let mut all = Vec::new();
     for c in CASES {
@@ -59,6 +68,10 @@ fn main() -> Result<()> {
         let start = Instant::now();
         let mut o = (c.run)().with_context(|| format!("caso {}", c.id))?;
         o.seconds = start.elapsed().as_secs_f64();
+        if a.gpu {
+            let [cpu, gpu] = model::runs();
+            println!("{gpu} corridas en la placa y {cpu} en la CPU hasta acá");
+        }
         println!(
             "{} {} ({:.0} s)",
             if o.passed() { "✓" } else { "✗" },

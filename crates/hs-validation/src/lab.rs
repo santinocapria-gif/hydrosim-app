@@ -99,6 +99,7 @@ pub fn monai() -> Result<Outcome> {
         zones: vec![],
         boundaries: vec![&side],
         perimeter: false,
+        coarsen: None,
     })?;
     let mut s = solver(
         &g,

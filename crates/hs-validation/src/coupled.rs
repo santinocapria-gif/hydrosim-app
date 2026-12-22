@@ -2,7 +2,7 @@
 //! depende de los coeficientes de la boca; sus definiciones y los resultados de
 //! los otros motores son de *Benchmark1d2d* (casos A12-010 a A12-012).
 
-use crate::model::{impervious, mass_error};
+use crate::model::{impervious, mass_error, place};
 use crate::series::Series;
 use crate::svg::{Chart, Panel, render};
 use crate::{Kind, Outcome, data, num};
@@ -99,6 +99,7 @@ fn simulate(
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir()?;
     let mut s = Solver::new(g, Params::default(), boundaries, vec![impervious()], None)?;
+    place(&mut s);
     s.set_state(|c| [depth(c), 0.0, 0.0]);
     let settings = Settings {
         duration_s: t_end,

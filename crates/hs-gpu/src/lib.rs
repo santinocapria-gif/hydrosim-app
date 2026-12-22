@@ -161,6 +161,12 @@ impl Device {
     pub fn solver(self, s: &Setup) -> HsResult<Gpu> {
         Gpu::new(self, s)
     }
+
+    /// Pasa los pasos hidráulicos de `s` a este dispositivo, aunque sea un
+    /// emulador.
+    pub fn accelerate(self, s: &mut Solver) -> HsResult<()> {
+        s.accelerate(|setup| Ok(Box::new(self.solver(setup)?)))
+    }
 }
 
 /// Pasa los pasos hidráulicos de `s` a la placa de video. Con un emulador por
@@ -170,7 +176,7 @@ pub fn accelerate(s: &mut Solver) -> HsResult<()> {
     if d.is_software() {
         return Err(engine(format!("{} es un emulador", d.name())));
     }
-    s.accelerate(|setup| Ok(Box::new(d.solver(setup)?)))
+    d.accelerate(s)
 }
 
 struct Buffers {

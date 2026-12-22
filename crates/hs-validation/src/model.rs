@@ -6,6 +6,8 @@ use hs_mesh::Grid;
 use hs_model::hydrology::InfiltrationModel;
 use hs_surface::{Boundary, Params, Solver, SurfaceMaterial};
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 /// Tirante desde el que un punto cuenta como mojado (m).
 pub const WET: f64 = 1e-3;
 
@@ -16,10 +18,34 @@ pub fn impervious() -> SurfaceMaterial {
     }
 }
 
+static GPU: AtomicBool = AtomicBool::new(false);
+static RUNS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// Pide que los pasos hidráulicos se hagan en la placa de video, o en su
+/// emulador, cuando sabe hacerlos: ADR-008 exige que concuerde en la batería.
+pub fn use_gpu(on: bool) {
+    GPU.store(on, Ordering::Relaxed);
+}
+
+/// Corridas hechas en la CPU y en la placa de video.
+pub fn runs() -> [usize; 2] {
+    [0, 1].map(|k| RUNS[k].load(Ordering::Relaxed))
+}
+
+/// Pasa el solver a la placa de video si se pidió. Lo que no sabe hacer (primer
+/// orden, inercial local, celdas de distinto tamaño) queda en la CPU.
+pub fn place(s: &mut Solver) {
+    let on =
+        GPU.load(Ordering::Relaxed) && hs_gpu::Device::open().and_then(|d| d.accelerate(s)).is_ok();
+    RUNS[usize::from(on)].fetch_add(1, Ordering::Relaxed);
+}
+
 /// Sin lluvia ni infiltración: todos los materiales son impermeables.
 pub fn solver(g: &Grid, p: Params, b: Vec<Boundary>) -> HsResult<Solver> {
     let materials = g.material.iter().max().map_or(1, |m| *m as usize + 1);
-    Solver::new(g, p, b, vec![impervious(); materials], None)
+    let mut s = Solver::new(g, p, b, vec![impervious(); materials], None)?;
+    place(&mut s);
+    Ok(s)
 }
 
 /// Lo que se registró en un punto.

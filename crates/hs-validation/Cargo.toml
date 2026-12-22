@@ -16,6 +16,7 @@ hs-model.workspace = true
 hs-gis.workspace = true
 hs-mesh.workspace = true
 hs-surface.workspace = true
+hs-gpu.workspace = true
 hs-coupling.workspace = true
 hs-post.workspace = true
 serde.workspace = true
