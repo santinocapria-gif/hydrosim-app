@@ -7,7 +7,7 @@
 
 mod measure;
 
-pub use measure::{MIN_GAIN, Measure, measure};
+pub use measure::{MIN_GAIN, Measure, TEST_SIDES, measure};
 
 use bytemuck::{Pod, Zeroable, cast_slice};
 use hs_core::{HsError, HsResult};

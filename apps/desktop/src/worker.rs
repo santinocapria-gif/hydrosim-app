@@ -51,6 +51,11 @@ pub fn spawn_surface(job: &hs_simulation::Job, out_dir: &Path) -> std::io::Resul
     )
 }
 
+/// Prueba la placa de video.
+pub fn spawn_measure() -> std::io::Result<Worker> {
+    spawn(Command::new(worker_exe()).arg("measure"), Vec::new())
+}
+
 fn spawn(c: &mut Command, input: Vec<u8>) -> std::io::Result<Worker> {
     #[cfg(windows)]
     {
@@ -80,6 +85,7 @@ fn spawn(c: &mut Command, input: Vec<u8>) -> std::io::Result<Worker> {
                         m,
                         WorkerMessage::Finished { .. }
                             | WorkerMessage::SurfaceFinished { .. }
+                            | WorkerMessage::Measured { .. }
                             | WorkerMessage::Failed { .. }
                     );
                     if tx.send(m).is_err() {

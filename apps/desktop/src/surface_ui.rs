@@ -1004,7 +1004,7 @@ pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, 
     }
 }
 
-fn thousands(n: f64) -> String {
+pub(crate) fn thousands(n: f64) -> String {
     let s = format!("{n:.0}");
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -1046,7 +1046,8 @@ fn start_preview(app: &mut AppState) {
 fn start_run(app: &mut AppState) {
     let Some(j) = job(app) else { return };
     app.surface.error = None;
-    let r = j.and_then(|j| {
+    let r = j.and_then(|mut j| {
+        j.processor = app.gpu.processor();
         let m = j.surface_model().map_err(|e| e.to_string())?;
         let (dir, name, model) = (new_run_dir(&j.root, m), m.name.clone(), m.clone());
         let worker = worker::spawn_surface(&j, &dir)
@@ -1098,6 +1099,7 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
     if run {
         start_run(app);
     }
+    crate::gpu_ui::section(app, ui);
     let s = &mut app.surface;
     if let Some(e) = &s.error {
         ui.colored_label(theme::ERROR, e);

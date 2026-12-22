@@ -2113,6 +2113,7 @@ dependencies = [
  "hs-terrain",
  "hs-vector",
  "rfd",
+ "serde",
  "serde_json",
  "tracing",
  "uuid",

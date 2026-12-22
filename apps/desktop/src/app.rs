@@ -111,6 +111,7 @@ pub(crate) struct AppState {
     pub(crate) playback: crate::playback::Playback,
     pub(crate) view3d: crate::view3d::View3d,
     pub(crate) post: crate::post_ui::PostUi,
+    pub(crate) gpu: crate::gpu_ui::GpuUi,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -118,8 +119,9 @@ pub(crate) struct AppState {
 }
 
 impl HydrosimApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         let mut state = AppState::new();
+        state.gpu = crate::gpu_ui::GpuUi::load(cc.storage);
         if let Some(p) = open {
             state.open_path(p);
         }
@@ -143,6 +145,7 @@ impl AppState {
             playback: Default::default(),
             view3d: Default::default(),
             post: Default::default(),
+            gpu: Default::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -654,6 +657,10 @@ impl AppState {
 }
 
 impl eframe::App for HydrosimApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.state.gpu.save(storage);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let render_state = frame.wgpu_render_state().cloned();
@@ -665,6 +672,7 @@ impl eframe::App for HydrosimApp {
         crate::playback::poll(st, &ctx);
         crate::surface_ui::poll(st, &ctx);
         crate::post_ui::poll(st);
+        crate::gpu_ui::poll(st);
         crate::view3d::record(st, &ctx, render_state.as_ref());
         if crate::terrain_ui::busy_label(st).is_some()
             || st.vector.busy
@@ -672,6 +680,7 @@ impl eframe::App for HydrosimApp {
             || crate::surface_ui::busy(st)
             || crate::playback::busy(st)
             || crate::post_ui::busy(st)
+            || st.gpu.busy()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }

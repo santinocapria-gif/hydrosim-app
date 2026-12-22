@@ -11,6 +11,9 @@ use std::time::Instant;
 
 /// Ventaja desde la que conviene usar la placa.
 pub const MIN_GAIN: f64 = 5.0;
+/// Lados de las mallas de prueba: donde el reparto del trabajo pesa y la de la
+/// ADR-008, de un millón de celdas.
+pub const TEST_SIDES: [usize; 2] = [250, 1000];
 /// Diferencia media de tirante admitida entre las dos (m).
 const AGREEMENT: f64 = 1e-3;
 /// Duración de cada medición (s).

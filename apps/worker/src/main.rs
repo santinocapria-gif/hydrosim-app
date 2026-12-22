@@ -33,6 +33,8 @@ enum Job {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// Compara la placa de video con la CPU.
+    Measure,
 }
 
 fn send(msg: &WorkerMessage) {
@@ -98,11 +100,22 @@ fn run_surface(out_dir: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+fn run_measure() -> Result<(), String> {
+    let tests = hs_simulation::TEST_SIDES
+        .iter()
+        .map(|side| hs_simulation::measure(*side))
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    send(&WorkerMessage::Measured { tests });
+    Ok(())
+}
+
 fn main() {
     let args = Args::parse();
     let result = match args.job {
         Job::Swmm { inp, out_dir } => run_swmm(inp, out_dir),
         Job::Surface { out_dir } => run_surface(out_dir),
+        Job::Measure => run_measure(),
     };
     if let Err(error) = result {
         send(&WorkerMessage::Failed { error });

@@ -31,6 +31,10 @@ pub enum WorkerMessage {
     SurfaceFinished {
         dir: PathBuf,
     },
+    /// Prueba de la placa de video, de la malla más chica a la más grande.
+    Measured {
+        tests: Vec<crate::Measure>,
+    },
     Failed {
         error: String,
     },

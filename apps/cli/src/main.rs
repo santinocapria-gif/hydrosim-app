@@ -75,7 +75,13 @@ enum Cmd {
         /// Carpeta de resultados; por defecto, dentro del proyecto.
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// Hace los pasos hidráulicos en la placa de video (ver `gpu`).
+        #[arg(long)]
+        gpu: bool,
     },
+    /// Prueba la placa de video: cuánto más rápida es que la CPU y si calcula
+    /// lo mismo.
+    Gpu,
     /// Lista las corridas terminadas de un proyecto.
     Runs { project: PathBuf },
     /// Informe PDF de una corrida. Incluye las líneas de clase "Sección de
@@ -363,15 +369,50 @@ fn main() -> Result<()> {
             )?;
             println!("Exportada: {}", file.display());
         }
+        Cmd::Gpu => {
+            for side in hs_simulation::TEST_SIDES {
+                let m = hs_simulation::measure(side)?;
+                if side == hs_simulation::TEST_SIDES[0] {
+                    println!("{}", m.device);
+                }
+                println!(
+                    "{} celdas: CPU {:.1} y placa {:.1} millones de celdas·paso/s ({:.1} veces)",
+                    m.cells,
+                    m.cpu,
+                    m.gpu,
+                    m.gain()
+                );
+                println!(
+                    "  diferencia de tirante: media {:.1e} m, máxima {:.1e} m; error de volumen {:.1e}",
+                    m.difference[0], m.difference[1], m.volume_error
+                );
+                if side == *hs_simulation::TEST_SIDES.last().expect("no vacía") {
+                    let verdict = if m.software {
+                        "Es un emulador, no una placa: conviene la CPU."
+                    } else if !m.agrees() {
+                        "No da el mismo resultado que la CPU: no la uses."
+                    } else if m.worthwhile() {
+                        "Conviene usarla: hydrosim surface --gpu"
+                    } else {
+                        "Da lo mismo que la CPU, pero la ventaja es chica."
+                    };
+                    println!("{verdict}");
+                }
+            }
+        }
         Cmd::Surface {
             project,
             model,
             out_dir,
+            gpu,
         } => {
             let (p, root) = (ProjectStore::read(&project)?, project);
             let m = pick(&p.surface_models, model.as_deref(), |m| &m.name, "--model")?;
             let dir = out_dir.unwrap_or_else(|| hs_simulation::results::new_run_dir(&root, m));
-            let job = hs_simulation::Job::new(root, &p, m.id)?;
+            let mut job = hs_simulation::Job::new(root, &p, m.id)?;
+            if gpu {
+                job.processor = hs_simulation::Processor::Gpu;
+            }
             let mut shown = 0;
             let mut before = Vec::new();
             let s = hs_simulation::run(
@@ -393,7 +434,12 @@ fn main() -> Result<()> {
                 },
             )?;
             let b = &s.balance;
-            println!("{} pasos en {:.1} s", s.steps, s.wall_s);
+            println!(
+                "{} pasos en {:.1} s ({})",
+                s.steps,
+                s.wall_s,
+                s.device.as_deref().unwrap_or("CPU")
+            );
             println!(
                 "Lluvia {:.3} m³, entrada {:.3}, infiltración {:.3}, salida {:.3}, queda {:.3}",
                 b.rain, b.inflow, b.infiltration, b.outflow, b.storage
