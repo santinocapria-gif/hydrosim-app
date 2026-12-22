@@ -1,5 +1,13 @@
 # Changelog
 
+## [Sin publicar] — Simulación 2D más rápida
+### Cambiado
+- La lluvia y la infiltración se calculan en la placa de video. Antes iban y venían de la CPU en cada segundo simulado. Con 1,14 millones de celdas en una RTX 3080, una tormenta de prueba tarda 3,7 veces menos, y 2,9 veces menos con red de drenaje. La ventaja depende del caso: es menor si el agua corre rápido.
+- Cada paso en la placa lee menos memoria, y la placa espera menos a la CPU.
+- El volumen de agua que se ve durante la corrida se actualiza cada tanto, no en cada aviso de avance.
+- Los tres mapas de cada instante se guardan a la vez.
+- `hs-gpu`: ejemplo `tormenta`, que mide el tiempo por etapas.
+
 ## [Sin publicar] — Fase 9: Optimización
 ### Agregado
 - Cálculo en la placa de video. La app no lo supone: «Probar la placa de video» lo compara con la CPU en esa computadora y sólo lo habilita si es al menos 5 veces más rápido y da lo mismo. `hydrosim gpu` hace la prueba sin interfaz.
@@ -49,7 +57,6 @@ Aplicación:
 - El registro mostraba la hora UTC.
 
 ### Limitaciones conocidas
-- **La placa de video no se probó en una real**: el entorno de desarrollo sólo tiene un emulador.
 - Las celdas más grandes son una aproximación: en la validación el nivel máximo cambió hasta 10 cm y la llegada, hasta 2,7 horas de 48. Si se agrandan pocas, la corrida tarda más; el armado de la malla lo avisa. No se combinan con la ecuación inercial ni con la placa de video.
 
 ## [Sin publicar] — Fase 8: Postproceso

@@ -2003,6 +2003,7 @@ dependencies = [
  "hs-surface",
  "hs-terrain",
  "hs-vector",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",

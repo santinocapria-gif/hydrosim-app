@@ -27,11 +27,30 @@ struct Params {
     spare: u32,
 }
 
-/// Flujo por cara: masa, empuje sobre la celda de atrás, sobre la de adelante
-/// y arrastre tangencial.
+/// Cota: metros enteros y fracción.
+struct Bed {
+    whole: i32,
+    part: u32,
+}
+
+struct Rough {
+    manning: f32,
+    /// Material más uno; 0: celda inactiva.
+    material: u32,
+}
+
+/// Lo que pasa por una cara además de la masa: empuje sobre la celda de atrás,
+/// sobre la de adelante y arrastre tangencial. Los empujes incluyen el del
+/// fondo (`with_bed`).
+struct Push {
+    back: f32,
+    front: f32,
+    drag: f32,
+}
+
 struct Pair {
-    x: vec4<f32>,
-    y: vec4<f32>,
+    x: Push,
+    y: Push,
 }
 
 struct Clock {
@@ -56,6 +75,18 @@ struct Clock {
     deepest: atomic<u32>,
     /// Pasado este tiempo de la ventana no empieza otro paso.
     pause: f32,
+    /// Cada cuánto se aplican lluvia e infiltración (s); 0: no hay.
+    every: f32,
+    /// Lluvia de la ventana (m/s).
+    rate: f32,
+    /// Segundos y lluvia (m) sin aplicar de antes de la ventana.
+    since: f32,
+    carry: f32,
+    /// Hasta qué momento de la ventana están aplicadas.
+    soaked: f32,
+    /// Duración (s) y lluvia (m) del tramo por aplicar.
+    span: f32,
+    rain: f32,
 }
 
 struct Edge {
@@ -93,18 +124,17 @@ struct Peak {
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
-/// Cota (metros enteros, fracción), Manning, activa.
-@group(0) @binding(1) var<storage, read> cells: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> beds: array<Bed>;
 /// Tirante, caudales por unidad de ancho y lámina retenida.
 @group(0) @binding(2) var<storage, read> state: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read_write> result: array<vec4<u32>>;
 /// Caras oeste y norte de cada nudo de una grilla de (nx + 1) × (ny + 1).
-@group(0) @binding(4) var<storage, read_write> faces: array<Pair>;
+@group(0) @binding(4) var<storage, read_write> pushes: array<Pair>;
 @group(0) @binding(5) var<storage, read_write> supply: array<f32>;
 /// Agua que pasa por cada cara, en pares de unidades.
 @group(0) @binding(6) var<storage, read_write> moved: array<vec2<i32>>;
 @group(0) @binding(7) var<storage, read_write> clock: Clock;
-@group(0) @binding(8) var<storage, read_write> sizes: array<u32, 9>;
+@group(0) @binding(8) var<storage, read_write> sizes: array<u32, 12>;
 @group(0) @binding(9) var<storage, read> edges: array<Edge>;
 @group(0) @binding(10) var<storage, read_write> bounds: array<Bound>;
 @group(0) @binding(11) var<storage, read> curve: array<vec2<f32>>;
@@ -113,6 +143,14 @@ struct Peak {
 @group(0) @binding(13) var<storage, read_write> peaks: array<Peak>;
 @group(0) @binding(14) var<storage, read_write> mail: array<u32>;
 @group(0) @binding(15) var<storage, read> orders: array<vec2<u32>>;
+@group(0) @binding(16) var<storage, read_write> ground: array<Ground>;
+@group(0) @binding(17) var<storage, read> soils: array<Soil>;
+/// Fracción de la lluvia que recibe cada celda.
+@group(0) @binding(18) var<storage, read> catches: array<f32>;
+@group(0) @binding(19) var<storage, read_write> told: array<vec2<u32>>;
+@group(0) @binding(20) var<storage, read> rough: array<Rough>;
+/// Masa por cada cara (m²/s), aparte: casi todas las pasadas usan sólo esto.
+@group(0) @binding(21) var<storage, read_write> masses: array<vec2<f32>>;
 
 fn meters(h: u32) -> f32 {
     return f32(h) * UNIT;
@@ -123,7 +161,7 @@ fn wet(c: u32) -> bool {
 }
 
 fn open(c: u32) -> bool {
-    return cells[c].w != 0u;
+    return rough[c].material != 0u;
 }
 
 fn exact(whole: i32, part: i32) -> f32 {
@@ -137,16 +175,16 @@ fn exact(whole: i32, part: i32) -> f32 {
 fn rise(a: u32, b: u32) -> f32 {
     let ha = state[a].x;
     let hb = state[b].x;
-    let whole = bitcast<i32>(cells[b].x) - bitcast<i32>(cells[a].x) + i32(hb >> WHOLE) - i32(ha >> WHOLE);
-    let part = i32(cells[b].y + (hb & PART)) - i32(cells[a].y + (ha & PART));
+    let whole = beds[b].whole - beds[a].whole + i32(hb >> WHOLE) - i32(ha >> WHOLE);
+    let part = i32(beds[b].part + (hb & PART)) - i32(beds[a].part + (ha & PART));
     return exact(whole, part);
 }
 
 /// Cuánto está el nivel de un borde por encima del terreno de una celda, en
 /// el instante medio del paso.
 fn above_bed(b: u32, c: u32) -> f32 {
-    let whole = bounds[b].whole - bitcast<i32>(cells[c].x);
-    let part = i32(bounds[b].part) - i32(cells[c].y);
+    let whole = bounds[b].whole - beds[c].whole;
+    let part = i32(bounds[b].part) - i32(beds[c].part);
     return exact(whole, part) + clock.middle * bounds[b].rise;
 }
 
@@ -163,7 +201,7 @@ fn conveyance(c: u32) -> f32 {
     if h < p.h_dry {
         return 0.0;
     }
-    return pow(h, 5.0 / 3.0) / max(bitcast<f32>(cells[c].z), 1e-3);
+    return pow(h, 5.0 / 3.0) / max(rough[c].manning, 1e-3);
 }
 
 /// Tirante, velocidad normal y tangencial a las caras del eje.
@@ -309,6 +347,15 @@ fn hllc(hl: f32, ul: f32, vl: f32, hr: f32, ur: f32, vr: f32) -> vec3<f32> {
     return vec3(m, q, m * select(vr, vl, m > 0.0));
 }
 
+/// El empuje `push` de una cara más el del fondo dentro de la celda, con `own`
+/// de tirante en el centro: la diferencia entre sus dos caras incluye la fuerza
+/// de la pendiente. Descuenta la presión del centro, igual en las dos, para que
+/// con agua quieta los empujes sean chicos y f32 no los redondee.
+fn with_bed(push: f32, s: Side, own: u32) -> f32 {
+    let h = meters(state[own].x);
+    return (push - 0.5 * G * h * h) + G * h * (s.off - (s.h - h));
+}
+
 fn wall(s: Side) -> f32 {
     return hllc(s.h, s.u, s.v, s.h, -s.u, s.v).y;
 }
@@ -380,7 +427,11 @@ fn face(l: bool, r: bool, a: u32, b: u32, axis: u32) -> vec4<f32> {
         if !wa && !wb {
             return vec4(0.0);
         }
-        var f = interior(sides(a, axis).hi, sides(b, axis).lo, rise(a, b));
+        let sa = sides(a, axis).hi;
+        let sb = sides(b, axis).lo;
+        var f = interior(sa, sb, rise(a, b));
+        f.y = with_bed(f.y, sa, a);
+        f.z = with_bed(f.z, sb, b);
         // El agua por debajo del umbral seco no se mueve.
         if !select(wb, wa, f.x > 0.0) {
             f.x = 0.0;
@@ -389,12 +440,13 @@ fn face(l: bool, r: bool, a: u32, b: u32, axis: u32) -> vec4<f32> {
         return f;
     }
     if l {
-        return vec4(0.0, wall(sides(a, axis).hi), 0.0, 0.0);
+        let s = sides(a, axis).hi;
+        return vec4(0.0, with_bed(wall(s), s, a), 0.0, 0.0);
     }
     if r {
         var s = sides(b, axis).lo;
         s.u = -s.u;
-        return vec4(0.0, 0.0, wall(s), 0.0);
+        return vec4(0.0, 0.0, with_bed(wall(s), s, b), 0.0);
     }
     return vec4(0.0);
 }
@@ -411,22 +463,25 @@ fn face_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     if i < p.nx && j < p.ny {
         here = open(c);
     }
-    var out = Pair(vec4(0.0), vec4(0.0));
+    var x = vec4(0.0);
+    var y = vec4(0.0);
     if j < p.ny {
         var west = false;
         if i > 0u {
             west = open(c - 1u);
         }
-        out.x = face(west, here, c - 1u, c, 0u);
+        x = face(west, here, c - 1u, c, 0u);
     }
     if i < p.nx {
         var north = false;
         if j > 0u {
             north = open(c - p.nx);
         }
-        out.y = face(north, here, c - p.nx, c, 1u);
+        y = face(north, here, c - p.nx, c, 1u);
     }
-    faces[j * (p.nx + 1u) + i] = out;
+    let n = j * (p.nx + 1u) + i;
+    masses[n] = vec2(x.x, y.x);
+    pushes[n] = Pair(Push(x.y, x.z, x.w), Push(y.y, y.z, y.w));
 }
 
 const FREE_FALL: u32 = 0u;
@@ -455,7 +510,7 @@ fn share_pass() {
             for (var k = d.first; k < d.first + d.count; k++) {
                 let c = edges[k].cell;
                 let f = conveyance(c);
-                let bed = f32(bitcast<i32>(cells[c].x)) + meters(cells[c].y);
+                let bed = f32(beds[c].whole) + meters(beds[c].part);
                 sum += f;
                 level += f * (bed + meters(state[c].x));
             }
@@ -496,7 +551,7 @@ fn edge(s: Side, e: Edge) -> vec3<f32> {
             return f;
         }
     } else if kind == NORMAL_DEPTH && !dry && s.h > 0.0 {
-        let u = pow(s.h, 2.0 / 3.0) * sqrt(bounds[e.bound].slope) / bitcast<f32>(cells[c].z);
+        let u = pow(s.h, 2.0 / 3.0) * sqrt(bounds[e.bound].slope) / rough[c].manning;
         let m = s.h * u;
         return vec3(m, m * u + 0.5 * G * s.h * s.h, m * s.v);
     } else if kind == RATING && !dry {
@@ -542,12 +597,15 @@ fn edge_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         way = -1.0;
     }
     s.u *= way;
-    let f = edge(s, e);
-    let out = vec4(way * f.x, f.y, f.y, way * f.z);
+    var f = edge(s, e);
+    f.y = with_bed(f.y, s, e.cell);
+    let out = Push(f.y, f.y, way * f.z);
     if axis == 0u {
-        faces[e.node].x = out;
+        masses[e.node].x = way * f.x;
+        pushes[e.node].x = out;
     } else {
-        faces[e.node].y = out;
+        masses[e.node].y = way * f.x;
+        pushes[e.node].y = out;
     }
 }
 
@@ -565,8 +623,8 @@ fn limit_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let n = id.y * (p.nx + 1u) + id.x;
-    let out = clock.dt / p.dx * (max(faces[n + 1u].x.x, 0.0) - min(faces[n].x.x, 0.0)
-        + max(faces[n + p.nx + 1u].y.x, 0.0) - min(faces[n].y.x, 0.0));
+    let out = clock.dt / p.dx * (max(masses[n + 1u].x, 0.0) - min(masses[n].x, 0.0)
+        + max(masses[n + p.nx + 1u].y, 0.0) - min(masses[n].y, 0.0));
     let h = meters(state[c].x);
     let safe = max(h * (1.0 - 2e-6) - 8.0 * UNIT, 0.0);
     if out > safe {
@@ -596,10 +654,10 @@ fn shares(i: u32, j: u32) -> vec2<f32> {
     let f = j * (p.nx + 1u) + i;
     var out = vec2(1.0);
     if j < p.ny {
-        out.x = given(faces[f].x.x, i > 0u, i < p.nx, c - 1u, c);
+        out.x = given(masses[f].x, i > 0u, i < p.nx, c - 1u, c);
     }
     if i < p.nx {
-        out.y = given(faces[f].y.x, j > 0u, j < p.ny, c - p.nx, c);
+        out.y = given(masses[f].y, j > 0u, j < p.ny, c - p.nx, c);
     }
     return out;
 }
@@ -611,9 +669,9 @@ fn units(mass: f32, share: f32) -> i32 {
 }
 
 fn moved_at(id: vec3<u32>) -> vec2<i32> {
-    let f = faces[id.y * (p.nx + 1u) + id.x];
+    let f = masses[id.y * (p.nx + 1u) + id.x];
     let s = shares(id.x, id.y);
-    return vec2(units(f.x.x, s.x), units(f.y.x, s.y));
+    return vec2(units(f.x, s.x), units(f.y, s.y));
 }
 
 @compute @workgroup_size(64, 4)
@@ -635,24 +693,19 @@ fn discharge(id: vec3<u32>, c: u32, n: u32, h: f32) -> vec2<f32> {
     if h < p.h_dry {
         return vec2(0.0);
     }
-    let w = faces[n];
-    let e = faces[n + 1u].x;
-    let s = faces[n + p.nx + 1u].y;
+    let w = pushes[n];
+    let e = pushes[n + 1u].x;
+    let s = pushes[n + p.nx + 1u].y;
     let here = shares(id.x, id.y);
     let east = shares(id.x + 1u, id.y).x;
     let south = shares(id.x, id.y + 1u).y;
-    // Pendiente de fondo dentro de la celda.
-    let a = sides(c, 0u);
-    let b = sides(c, 1u);
-    let sx = 0.5 * G * (a.lo.h + a.hi.h) * ((a.hi.off - a.lo.off) - (a.hi.h - a.lo.h));
-    let sy = 0.5 * G * (b.lo.h + b.hi.h) * ((b.hi.off - b.lo.off) - (b.hi.h - b.lo.h));
     let k = clock.dt / p.dx;
     let old = vec2(bitcast<f32>(state[c].y), bitcast<f32>(state[c].z));
     let q = old - k * vec2(
-        (e.y - w.x.z + sx) + (s.w * south - w.y.w * here.y),
-        (s.y - w.y.z + sy) + (e.w * east - w.x.w * here.x),
+        (e.back - w.x.front) + (s.drag * south - w.y.drag * here.y),
+        (s.back - w.y.front) + (e.drag * east - w.x.drag * here.x),
     );
-    let manning = bitcast<f32>(cells[c].z);
+    let manning = rough[c].manning;
     let size = length(q);
     if manning <= 0.0 || size == 0.0 {
         return q;
@@ -755,7 +808,7 @@ fn track_pass(
         let s = state[c];
         let h = meters(s.x);
         var top = peaks[c];
-        let depth = h + bitcast<f32>(s.w);
+        let depth = h + meters(s.w);
         top.depth = max(top.depth, depth);
         // `ARRIVAL_DEPTH`.
         if depth >= 0.05 && top.arrival < 0.0 {
@@ -799,7 +852,7 @@ fn clock_pass() {
         clock.status = 1u;
     }
     if clock.status != 0u {
-        for (var k = 0u; k < 9u; k++) {
+        for (var k = 0u; k < 12u; k++) {
             sizes[k] = 0u;
         }
         return;
@@ -826,15 +879,6 @@ fn clock_pass() {
     clock.steps += 1u;
 }
 
-/// Tirantes, en orden, para leerlos desde la CPU.
-@compute @workgroup_size(64, 4)
-fn pack_pass(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x < p.nx && id.y < p.ny {
-        let c = id.y * p.nx + id.x;
-        mail[c] = state[c].x;
-    }
-}
-
 fn swap_depth(c: u32, h: u32) {
     let old = result[c];
     var q = vec2(bitcast<f32>(old.y), bitcast<f32>(old.z));
@@ -849,16 +893,6 @@ fn swap_depth(c: u32, h: u32) {
     result[c].z = bitcast<u32>(q.y);
 }
 
-/// Tirantes y láminas retenidas después de la lluvia y la infiltración.
-@compute @workgroup_size(64, 4)
-fn unpack_pass(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x < p.nx && id.y < p.ny {
-        let c = id.y * p.nx + id.x;
-        swap_depth(c, mail[c]);
-        result[c].w = mail[p.nx * p.ny + c];
-    }
-}
-
 /// Tirantes de algunas celdas, cambiados por la red de drenaje.
 @compute @workgroup_size(64)
 fn order_pass(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -871,5 +905,396 @@ fn order_pass(@builtin(global_invocation_id) id: vec3<u32>) {
 fn watch_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x < p.watched {
         mail[id.x] = state[orders[id.x].x].x;
+    }
+}
+
+// Lluvia, infiltración y retención en depresiones: las cuentas de
+// `hs_hydrology::infiltration`, ordenadas para f32. Donde allá se restan dos
+// acumulados casi iguales, acá se calcula directamente el incremento; y los
+// acumulados se llevan en unidades enteras más un resto, porque sumar a un f32
+// miles de incrementos chicos da un error que no se compensa.
+
+const FT: f32 = 0.3048;
+const ZERO_RATE: f32 = 1e-10 * FT;
+const MIN_DEPTH: f32 = 0.004167 * FT;
+
+const IMPERVIOUS: u32 = 0u;
+const CONSTANT: u32 = 1u;
+const HORTON: u32 = 2u;
+const GREEN_AMPT: u32 = 3u;
+const CURVE_NUMBER: u32 = 4u;
+
+struct Soil {
+    kind: u32,
+    /// Lámina que retienen las depresiones, en unidades.
+    depression: u32,
+    /// Según el modelo; ver `Soil` en `lib.rs`.
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    e: f32,
+    f: f32,
+}
+
+/// Cantidad en unidades enteras más un resto de menos de una.
+struct Tally {
+    whole: u32,
+    rest: f32,
+}
+
+struct Ground {
+    /// Unidades llovidas e infiltradas desde la carga, y sus restos.
+    fell: u32,
+    lost: u32,
+    fell_rest: f32,
+    lost_rest: f32,
+    /// Horton: tiempo equivalente (en 2⁻²⁴ de día) e infiltrado.
+    /// Green-Ampt: infiltrado y contenido de la zona superior.
+    /// Número de curva: lluvia del evento y capacidad.
+    one: Tally,
+    two: Tally,
+    /// Green-Ampt: déficit, tiempo hasta otro evento, saturado (0 o 1).
+    /// Número de curva: última tasa, capacidad del evento, infiltrado y tiempo
+    /// sin lluvia.
+    p: f32,
+    q: f32,
+    r: f32,
+    s: f32,
+}
+
+fn tally(t: Tally, units: f32) -> Tally {
+    let sum = t.rest + units;
+    let n = floor(sum);
+    return Tally(t.whole + bitcast<u32>(i32(n)), sum - n);
+}
+
+fn amount(t: Tally) -> f32 {
+    return (f32(t.whole) + t.rest) * UNIT;
+}
+
+fn tallied(v: f32) -> Tally {
+    return tally(Tally(0u, 0.0), v / UNIT);
+}
+
+/// `x − ln(1 + x)`, exacta también con `x` chico.
+fn excess(x: f32) -> f32 {
+    if x > 1.0 {
+        return x - log(1.0 + x);
+    }
+    let s = x / (2.0 + x);
+    let t = s * s;
+    return x * s - 2.0 * s * t * (1.0 / 3.0 + t * (0.2 + t * (1.0 / 7.0
+        + t * (1.0 / 9.0 + t * (1.0 / 11.0 + t * (1.0 / 13.0 + t / 15.0))))));
+}
+
+/// `1 − e^(−x)`.
+fn decay(x: f32) -> f32 {
+    if x > 0.2 {
+        return 1.0 - exp(-x);
+    }
+    return x * (1.0 - x / 2.0 * (1.0 - x / 3.0 * (1.0 - x / 4.0 * (1.0 - x / 5.0))));
+}
+
+/// Lo que infiltra un suelo saturado en `ts` segundos, con `f1` acumulado (ver
+/// `green_ampt_volume`).
+fn green_ampt_gain(f1: f32, c1: f32, ks: f32, ts: f32) -> f32 {
+    let least = ks * ts;
+    if c1 <= 0.0 {
+        return least;
+    }
+    if ts < 10.0 && f1 > 0.01 * c1 {
+        return max(ks * (1.0 + c1 / f1) * ts, least);
+    }
+    let k = f1 + c1;
+    var e = 0.0;
+    for (var n = 0; n < 20; n++) {
+        if e + f1 <= 0.0 {
+            return least;
+        }
+        let g = e * f1 / k + c1 * excess(e / k) - least;
+        let d = g * (e + k) / (e + f1);
+        if abs(d) < 1e-5 * FT {
+            return max(e, least);
+        }
+        e -= d;
+    }
+    return least;
+}
+
+/// Las cuatro devuelven la lámina infiltrada en `dt` (m).
+fn green_ampt(g: ptr<function, Ground>, m: Soil, dt: f32, ia: f32, depth: f32) -> f32 {
+    let suction = m.a;
+    let ks = m.b;
+    let deficit = m.c;
+    // Zona superior en pies, su lámina máxima y el tiempo entre eventos.
+    let lu_ft = m.d;
+    let lu = lu_ft * FT;
+    let most = deficit * lu;
+    (*g).q -= dt;
+    var df = 0.0;
+    if (*g).r == 0.0 {
+        if ia < ZERO_RATE {
+            if amount((*g).two) <= 0.0 {
+                return 0.0;
+            }
+            let dry = lu_ft / 90000.0 * most * dt;
+            if dry >= amount((*g).two) {
+                (*g).two = Tally(0u, 0.0);
+                (*g).one = Tally(0u, 0.0);
+                (*g).p = deficit;
+                return 0.0;
+            }
+            (*g).two = tally((*g).two, -dry / UNIT);
+            if (*g).q <= 0.0 {
+                (*g).p = (most - amount((*g).two)) / lu;
+                (*g).one = Tally(0u, 0.0);
+            } else if dry >= amount((*g).one) {
+                (*g).one = Tally(0u, 0.0);
+            } else {
+                (*g).one = tally((*g).one, -dry / UNIT);
+            }
+            return 0.0;
+        }
+        if ia <= ks {
+            green_ampt_add(g, ia * dt, most);
+            if (*g).q <= 0.0 {
+                (*g).p = (most - amount((*g).two)) / lu;
+                (*g).one = Tally(0u, 0.0);
+            }
+            return ia * dt;
+        }
+        (*g).q = 5400.0 / lu_ft;
+        let c1 = (suction + depth) * (*g).p;
+        // Volumen que satura la superficie.
+        let fs = ks * c1 / (ia - ks);
+        let f = amount((*g).one);
+        if f <= fs {
+            if f + ia * dt < fs {
+                green_ampt_add(g, ia * dt, most);
+                return ia * dt;
+            }
+            // Se satura dentro del paso.
+            let ts = max(dt - (fs - f) / ia, 0.0);
+            df = (fs - f) + min(green_ampt_gain(fs, c1, ks, ts), ia * ts);
+            green_ampt_add(g, df, most);
+            (*g).r = 1.0;
+            return df;
+        }
+        (*g).r = 1.0;
+    }
+    if ia < ZERO_RATE {
+        return 0.0;
+    }
+    (*g).q = 5400.0 / lu_ft;
+    df = green_ampt_gain(amount((*g).one), (suction + depth) * (*g).p, ks, dt);
+    if df > ia * dt {
+        df = ia * dt;
+        (*g).r = 0.0;
+    }
+    green_ampt_add(g, df, most);
+    return df;
+}
+
+fn green_ampt_add(g: ptr<function, Ground>, df: f32, most: f32) {
+    (*g).one = tally((*g).one, df / UNIT);
+    (*g).two = tally((*g).two, df / UNIT);
+    if amount((*g).two) > most {
+        (*g).two = tallied(most);
+    }
+}
+
+/// Segundos por unidad del tiempo equivalente de Horton.
+const TICK: f32 = 86400.0 / 16777216.0;
+
+fn horton(g: ptr<function, Ground>, m: Soil, dt: f32, fa: f32) -> f32 {
+    let f0 = m.a;
+    let fmin = m.b;
+    let kd = m.c;
+    let recovery = m.d;
+    let most = m.e;
+    let df = f0 - fmin;
+    if df == 0.0 || kd == 0.0 {
+        return f0 * dt;
+    }
+    let tp = (f32((*g).one.whole) + (*g).one.rest) * TICK;
+    let e = exp(-kd * tp);
+    if fa <= ZERO_RATE {
+        // Recuperación de capacidad.
+        let r = decay(recovery * dt);
+        var left = 0.0;
+        if e < 1e-20 {
+            left = -log(max(r, 2.3e-16)) / kd;
+            (*g).one = tally(Tally(0u, 0.0), left / TICK);
+        } else {
+            let y = r * (1.0 - e) / e;
+            let back = (y - excess(y)) / kd;
+            left = tp - back;
+            if left <= 0.0 {
+                left = 0.0;
+                (*g).one = Tally(0u, 0.0);
+            } else {
+                (*g).one = tally((*g).one, -back / TICK);
+            }
+        }
+        if most >= 0.0 {
+            (*g).two = tallied(fmin * left + df / kd * decay(kd * left));
+        }
+        return 0.0;
+    }
+    let peak = df / kd * e;
+    var gain = max(fmin * dt + peak * decay(kd * dt), fmin * dt);
+    let limited = gain >= fa * dt;
+    gain = min(gain, fa * dt);
+    if tp + dt > 16.0 / kd || !limited {
+        (*g).one = tally((*g).one, dt / TICK);
+    } else {
+        // Limitada por el agua disponible: tiempo equivalente por Newton.
+        var t = 0.5 * dt;
+        for (var n = 0; n < 8; n++) {
+            let r = (fmin * t + peak * decay(kd * t) - gain) / (fmin + df * e * exp(-kd * t));
+            t -= r;
+            if abs(r) <= 1e-6 * dt {
+                break;
+            }
+        }
+        (*g).one = tally((*g).one, max(t, 0.0) / TICK);
+    }
+    if most >= 0.0 {
+        gain = clamp(most - amount((*g).two), 0.0, gain);
+        (*g).two = tally((*g).two, gain / UNIT);
+    }
+    return gain;
+}
+
+fn curve_number(g: ptr<function, Ground>, m: Soil, dt: f32, rain: f32, depth: f32) -> f32 {
+    // Capacidad máxima y tiempo de secado.
+    let top = m.a;
+    let dry = m.b;
+    let room = amount((*g).two);
+    // Infiltrado del evento al terminar.
+    var soaked = (*g).r;
+    var gain = 0.0;
+    if rain > ZERO_RATE {
+        if (*g).s >= 0.06 * dry {
+            (*g).one = Tally(0u, 0.0);
+            (*g).r = 0.0;
+            (*g).q = room;
+        }
+        (*g).s = 0.0;
+        let first = amount((*g).one);
+        (*g).one = tally((*g).one, rain * dt / UNIT);
+        let last = amount((*g).one);
+        let s = (*g).q;
+        soaked = last * s / (last + s);
+        if room > 0.0 {
+            // Lo que faltaba infiltrar al empezar, casi siempre cero, más lo
+            // que agrega el tramo.
+            let behind = first * s / (first + s) - (*g).r;
+            gain = max(behind + s / (first + s) * (s / (last + s)) * rain * dt, 0.0);
+        }
+    } else if depth > MIN_DEPTH && room > 0.0 {
+        gain = min((*g).p * dt, room);
+    } else {
+        (*g).s += dt;
+    }
+    if gain > 0.0 {
+        if gain > rain * dt + depth || rain <= ZERO_RATE {
+            gain = min(gain, rain * dt + depth);
+            soaked = (*g).r + gain;
+        }
+        (*g).r = soaked;
+        if gain < room {
+            (*g).two = tally((*g).two, -gain / UNIT);
+        } else {
+            (*g).two = Tally(0u, 0.0);
+        }
+    } else {
+        (*g).two = tally((*g).two, top * dt / dry / UNIT);
+        if amount((*g).two) > top {
+            (*g).two = tallied(top);
+        }
+    }
+    (*g).p = gain / dt;
+    return gain;
+}
+
+/// Decide si al terminar el paso toca aplicar lluvia e infiltración.
+@compute @workgroup_size(1)
+fn due_pass() {
+    let passed = clock.since + (clock.elapsed - clock.soaked);
+    // El margen es el redondeo del tiempo en f32.
+    if clock.status != 0u || passed < clock.every * (1.0 - 1e-5) {
+        sizes[9] = 0u;
+        return;
+    }
+    clock.span = passed;
+    clock.rain = clock.carry + clock.rate * (clock.elapsed - clock.soaked);
+    clock.since = 0.0;
+    clock.carry = 0.0;
+    clock.soaked = clock.elapsed;
+    sizes[9] = sizes[0];
+    sizes[10] = sizes[1];
+    sizes[11] = 1u;
+}
+
+/// Lluvia e infiltración de un tramo de `span` segundos.
+@compute @workgroup_size(64, 4)
+fn source_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.nx || id.y >= p.ny {
+        return;
+    }
+    let c = id.y * p.nx + id.x;
+    if !open(c) {
+        return;
+    }
+    let old = result[c];
+    let m = soils[rough[c].material - 1u];
+    var g = ground[c];
+    let dt = clock.span;
+    let fall = clock.rain * catches[c];
+    let before = meters(old.x + old.w);
+    let avail = fall + before;
+    var soaked = 0.0;
+    switch m.kind {
+        case CONSTANT: {
+            soaked = m.a * dt;
+        }
+        case HORTON: {
+            soaked = horton(&g, m, dt, avail / dt);
+        }
+        case GREEN_AMPT: {
+            soaked = green_ampt(&g, m, dt, avail / dt, before);
+        }
+        case CURVE_NUMBER: {
+            soaked = curve_number(&g, m, dt, fall / dt, before);
+        }
+        default: {
+        }
+    }
+    let fell = tally(Tally(0u, g.fell_rest), fall / UNIT);
+    let wanted = tally(Tally(0u, g.lost_rest), clamp(soaked, 0.0, avail) / UNIT);
+    var total = old.x + old.w + fell.whole;
+    let lost = min(wanted.whole, total);
+    g.fell += fell.whole;
+    g.fell_rest = fell.rest;
+    g.lost += lost;
+    // Los dos restos no van a la par: puede faltar una unidad, que queda para
+    // el tramo siguiente.
+    g.lost_rest = min(f32(wanted.whole - lost) + wanted.rest, 2.0);
+    ground[c] = g;
+    // Primero se llena la depresión; el resto escurre.
+    total -= lost;
+    let retained = min(total, m.depression);
+    swap_depth(c, total - retained);
+    result[c].w = retained;
+}
+
+/// Unidades llovidas e infiltradas, para leerlas desde la CPU.
+@compute @workgroup_size(64, 4)
+fn tell_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < p.nx && id.y < p.ny {
+        let c = id.y * p.nx + id.x;
+        told[c] = vec2(ground[c].fell, ground[c].lost);
     }
 }

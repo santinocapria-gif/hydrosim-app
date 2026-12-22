@@ -46,7 +46,7 @@ Estado de la Fase 7: cumplida. EA 5 queda 0,2 cm afuera en un punto; las dos opc
 
 Estado de la Fase 8: cumplida. Informe PDF reproducible byte a byte, perfiles y caudales por sección, comparación de corridas, peligrosidad, tablas CSV y video del mapa y de la Vista 3D.
 
-Estado de la Fase 9: contenido completo. Benchmarks reproducibles (`crates/hs-simulation/examples`: `rendimiento` y `malla_grande`, probada con 9 millones de celdas), cálculo en la placa de video, bloques 2:1 y terreno con niveles de detalle. **Falta para cerrarla**: medir la placa de video real con «Probar la placa de video»; la app la usa sólo si cumple la ADR-008.
+Estado de la Fase 9: contenido completo. Benchmarks reproducibles (`crates/hs-simulation/examples`: `rendimiento` y `malla_grande`, probada con 9 millones de celdas), cálculo en la placa de video, bloques 2:1 y terreno con niveles de detalle. **Cálculo medido en una RTX 3080**: 47 veces más rápido que la CPU. La app lo comprueba en cada computadora con «Probar la placa de video» y la usa sólo si cumple la ADR-008.
 
 Nota: la Fase 7 no es la primera validación; cada fase valida su propio incremento. Fase 7 consolida y compara contra motores externos.
 

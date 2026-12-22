@@ -212,8 +212,8 @@ pub struct Solver {
     pub(crate) boundaries: Vec<Boundary>,
     /// Caras de cada condición de borde.
     pub(crate) edges: Vec<Vec<EdgeFace>>,
-    materials: Vec<SurfaceMaterial>,
-    rain: Option<Hyetograph>,
+    pub(crate) materials: Vec<SurfaceMaterial>,
+    pub(crate) rain: Option<Hyetograph>,
     /// Cota de referencia: se resta para no perder dígitos.
     pub(crate) datum: f64,
     pub(crate) time: f64,
@@ -223,6 +223,9 @@ pub struct Solver {
     /// Lámina retenida en depresiones (m).
     pub(crate) retained: Vec<f64>,
     infiltration: Vec<InfiltrationState>,
+    /// Agua que no entra en las unidades enteras de la placa de video (m³):
+    /// redondeo de la carga.
+    pub(crate) unresolved_m3: f64,
     /// Tirante, cota del agua y velocidades al empezar la etapa.
     pub(crate) level: Vec<Level>,
     pub(crate) rx: Vec<Faces>,
@@ -362,6 +365,7 @@ impl Solver {
             time: 0.0,
             source_time: 0.0,
             infiltration,
+            unresolved_m3: 0.0,
             previous: Default::default(),
             region: Region::new(n / row),
             links,
@@ -389,6 +393,7 @@ impl Solver {
                 };
             }
         }
+        self.unresolved_m3 = 0.0;
         self.ledger = MassLedger::new(self.storage());
         self.edge_volumes.fill(Default::default());
         self.region.everywhere = true;
@@ -403,6 +408,7 @@ impl Solver {
         (self.rx, self.ry) = (Vec::new(), Vec::new());
         (self.fx, self.fy) = (Vec::new(), Vec::new());
         self.supply = Vec::new();
+        self.infiltration = Vec::new();
     }
 
     pub fn time(&self) -> f64 {
@@ -457,7 +463,7 @@ impl Solver {
                 s.add(*r * area);
             }
         }
-        s.value() * self.g.fine_area()
+        s.value() * self.g.fine_area() + self.unresolved_m3
     }
 
     /// Tirante que puede moverse, sin la lámina retenida (m).
@@ -1104,6 +1110,13 @@ impl Solver {
         self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.fine_area() * weight;
     }
 
+    /// Algún material retiene o infiltra agua.
+    pub(crate) fn soaks(&self) -> bool {
+        self.materials
+            .iter()
+            .any(|m| m.infiltration != InfiltrationModel::Impervious || m.depression_m > 0.0)
+    }
+
     /// Lluvia e infiltración acumuladas desde la última aplicación.
     fn apply_sources(&mut self) {
         let dt = self.time - self.source_time;
@@ -1115,14 +1128,12 @@ impl Solver {
             .as_ref()
             .map_or(0.0, |h| h.depth_between(self.source_time, self.time));
         self.source_time = self.time;
-        let active_loss = self
-            .materials
-            .iter()
-            .any(|m| m.infiltration != InfiltrationModel::Impervious || m.depression_m > 0.0);
-        if rain == 0.0 && !active_loss {
+        if rain == 0.0 && !self.soaks() {
             return;
         }
-        self.pull_depths();
+        if self.accel.is_some() {
+            return self.accelerated_sources(dt, rain);
+        }
         self.region.everywhere = true;
         let (g, materials) = (&self.g, &self.materials);
         let nx = self.row;
@@ -1175,7 +1186,6 @@ impl Solver {
             .record(MassTerm::Precipitation, fell.value() * area);
         self.ledger
             .record(MassTerm::Infiltration, lost.value() * area);
-        self.push_depths();
     }
 
     fn track(&mut self) {

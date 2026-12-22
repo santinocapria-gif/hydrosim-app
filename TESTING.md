@@ -123,7 +123,7 @@ cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.
 ## Cobertura agregada en Fase 9
 | Área | Tests | Qué garantizan |
 |---|---|---|
-| `hs-gpu` | mismo caso que en la CPU, volumen exacto, bordes, red, máximos | La placa de video calcula lo mismo |
+| `hs-gpu` | mismo caso que en la CPU, volumen exacto, bordes, red, máximos, los cuatro modelos de infiltración | La placa de video calcula lo mismo |
 | Bloques (`hs-mesh`, `hs-surface`) | tamaños contiguos a lo sumo al doble, zonas que quedan finas, bloques iguales = malla uniforme, lago en reposo, flujo uniforme, volumen, refinar parte del dominio | Los cambios de tamaño no agregan agua ni la mueven |
 | `hs-render` terreno | los niveles vecinos coinciden en su borde, sin grietas en 16 vistas, una torre de una celda se ve de cerca, vacíos sin dato | De lejos se simplifica, de cerca no |
 | `apps/cli/tests/workspace.rs` | licencias de todo lo enlazado en Windows; el cálculo no depende de la visualización ni al revés | Reglas de `LICENSE_AUDIT` y `ARCHITECTURE` |
@@ -136,6 +136,17 @@ cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.
 | `hs-validation` | un valor inválido o agua perdida hacen fallar el caso | La batería no esconde errores |
 
 Los tests de placa de video usan el emulador si no hay otra, y se omiten si no hay ninguno.
+
+Tiempo de una tormenta por etapas, en la placa: `cargo run --release -p hs-gpu --example tormenta [lado] [segundos]`.
+Con 1 136 356 celdas en una RTX 3080 y un Ryzen 5 2600, por segundo simulado:
+
+| Caso | Fuentes en la CPU | Fuentes en la placa |
+|---|---|---|
+| Sólo hidráulica | 11,2 ms | 8,8 ms |
+| Con lluvia e infiltración | 33,5 ms | 9,0 ms |
+| Con lluvia, infiltración y 40 bocas | 34,2 ms | 11,8 ms |
+
+Es un terreno sintético con pasos de 0,12 s. Con agua más rápida los pasos son más cortos y la ventaja, menor.
 
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.

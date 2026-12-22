@@ -43,12 +43,14 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Razones**: portable, sin toolkit CUDA, mismo contexto que el render.
 - **Criterio de activación**: benchmark reproducible ≥5× vs CPU en ≥1 M celdas y concordancia con f64 en toda la batería de validación.
 - **Plan B**: CUDA vía `cudarc` si wgpu no alcanza el objetivo.
-- **Implementado (Fase 9, `hs-gpu`)**: el mismo esquema de segundo orden, en f32. La lluvia, la infiltración, la red y el balance siguen en la CPU en f64.
+- **Implementado (Fase 9, `hs-gpu`)**: el mismo esquema de segundo orden, en f32. La lluvia y la infiltración también se calculan en la placa; la red y el balance siguen en la CPU en f64.
+  - Al principio la lluvia y la infiltración quedaban en la CPU. Con 1 millón de celdas, llevar y traer los tirantes en cada segundo simulado ocupaba dos tercios del tiempo.
+  - Los acumulados del suelo se llevan en unidades enteras más un resto, y los incrementos se calculan directamente: restar dos acumulados casi iguales en f32 no alcanza.
   - El agua de cada celda se guarda en unidades enteras y cada cara resta de un lado lo que suma del otro: el volumen no se pierde por redondeo.
   - Las cotas se guardan sobre un nivel de referencia, en metros enteros más un resto: así f32 no las redondea.
   - Los pasos se envían en tandas de unos 0,1 s: Windows corta las que pasan de 2 s.
 - **Activación**: la app no la supone. «Probar la placa» mide las dos rutas en la computadora del usuario con 62 500 y con 1 millón de celdas, y sólo queda habilitada si alcanza 5× con 1 millón y los resultados concuerdan. `hydrosim gpu` hace lo mismo sin interfaz.
-- **Estado del criterio**: la concordancia se comprobó con la batería sobre un emulador (`hydrosim-validate --gpu`; ver el informe de validación). **La velocidad en una placa real no está medida**: el entorno de desarrollo no tiene.
+- **Estado del criterio**: la concordancia se comprobó con la batería sobre un emulador (`hydrosim-validate --gpu`; ver el informe de validación). En una RTX 3080 contra un Ryzen 5 2600, 47 veces más rápido con 1 millón de celdas (22/12/2026).
 
 ## ADR-009 GIS: GDAL + PROJ
 - **Razones**: estándar de facto, MIT, soporta GeoTIFF/SHP/GPKG/DXF y todos los CRS argentinos.
