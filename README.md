@@ -2,7 +2,7 @@
 
 Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drenaje pluvial, escurrimiento superficial e inundaciones. Windows 10/11, ejecución 100 % local.
 
-> Estado: **Fase 5 — Red de drenaje y acoplamiento** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El solver 2D y su acoplamiento con la red están verificados con soluciones analíticas y balance, pero no con los EA 2D benchmarks ni contra otro motor: no usar para ingeniería.
+> Estado: **Fase 6 — Visualización avanzada** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El solver 2D y su acoplamiento con la red están verificados con soluciones analíticas y balance, pero no con los EA 2D benchmarks ni contra otro motor: no usar para ingeniería.
 
 ## Qué funciona hoy
 - Aplicación de escritorio con paneles acoplables (proyecto, capas, vistas, propiedades, simulación, registro).
@@ -12,6 +12,7 @@ Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drena
 - Tormentas, materiales, infiltración, subcuencas, análisis topográfico y lluvia neta (sin tránsito).
 - Simulación 2D de aguas someras con lluvia, infiltración, edificios y bordes; mapas de tirante y velocidad, caudales y balance de volumen.
 - Red de drenaje editable (cámaras, sumideros, conductos, vertederos, bombas, descargas), importación y exportación `.inp`, y simulación conjunta con la superficie.
+- Resultados en 3D: agua por tirante o velocidad, flechas, partículas, red enterrada con su llenado y edificios. Línea de tiempo con reproducción, consulta en un punto y corrida en vivo.
 - CLI `hydrosim` para uso sin interfaz.
 
 ## Compilar (Windows)

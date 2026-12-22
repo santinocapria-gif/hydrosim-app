@@ -52,6 +52,8 @@ pub(crate) struct View3d {
     /// Altura con que se dibujan los edificios (m).
     building_height: f32,
     levels: Option<Vec<f64>>,
+    /// Último error informado: no repetirlo en cada cuadro.
+    error: Option<String>,
 }
 
 impl Default for View3d {
@@ -71,6 +73,7 @@ impl Default for View3d {
             network: None,
             building_height: 4.0,
             levels: None,
+            error: None,
         }
     }
 }
@@ -490,6 +493,7 @@ fn sync(app: &mut AppState, rs: &egui_wgpu::RenderState, id: Uuid, terrain: &Arc
         v.levels = levels;
     }
     if let Some(w) = view
+        && scene.has_grid()
         && v.grid.is_some_and(|g| g.0 == w.source)
     {
         let state =
@@ -515,7 +519,10 @@ fn sync(app: &mut AppState, rs: &egui_wgpu::RenderState, id: Uuid, terrain: &Arc
         v.style.min_depth = min_depth as f32;
     }
     for e in errors {
-        app.push_log(Level::Error, format!("Vista 3D: {e}"));
+        if app.view3d.error.as_ref() != Some(&e) {
+            app.push_log(Level::Error, format!("Vista 3D: {e}"));
+            app.view3d.error = Some(e);
+        }
     }
 }
 

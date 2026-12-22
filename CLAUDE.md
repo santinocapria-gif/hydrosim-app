@@ -36,4 +36,5 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-coupling` superficie 2D + red en una corrida (bocas, ubicación, balance conjunto)
 - `crates/hs-mesh` malla cartesiana · `crates/hs-surface` solver 2D · `crates/hs-simulation` corrida, resultados y protocolo del worker
 - `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
+- `crates/hs-simulation/src/frames.rs` lectura de instantes para el visor · `apps/desktop/src/playback.rs` reloj de reproducción · `view3d.rs` escena 3D
 - `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

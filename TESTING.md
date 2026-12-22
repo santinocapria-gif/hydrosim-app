@@ -88,6 +88,19 @@ El segundo y el tercero son llenados bruscos de conductos secos, el caso más ex
 
 Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).
 
+## Cobertura agregada en Fase 6
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-render` agua | color exacto de cada celda contra la escala; vecinas secas, umbral y celda aislada; interpolación entre instantes; 1 cm de agua a 1,2 km | No se dibuja agua donde no hay ni se pierde la que hay |
+| `hs-render` partículas | desplazamiento = velocidad × tiempo simulado (< 1 mm en 3 m); quietas en pausa; estelas que no salen del agua | Los trazadores siguen el campo calculado |
+| `hs-render` escena | fondo del modelo sólo dentro de la malla, edificios, red a través del terreno, flechas sólo con agua en movimiento, datos de otra malla rechazados | |
+| `hs-simulation::frames` | instantes leídos durante la corrida = los finales; valores = GeoTIFF; serie en un punto; fondo rearmado en corridas viejas | La vista en vivo no lee archivos a medio escribir |
+| `hs-vector` | prismas con patios: área exacta del techo y normales hacia afuera | |
+| Reproducción (`apps/desktop`) | el reloj espera instantes no leídos; sólo interpola entre contiguos; escala sin picos aislados; niveles de la red | No se saltean ni inventan instantes |
+
+Los tests de render se omiten si no hay adaptador gráfico (aviso en la salida). Medición, no criterio:
+`cargo test --release -p hs-render --test scene -- --ignored --nocapture`.
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
 - Solvers: no se declaran validados sin los casos de referencia del roadmap (lago en reposo, Ritter/Stoker, Thacker, MacDonald, EA 2D benchmarks 1–8, 8A para 1D/2D).

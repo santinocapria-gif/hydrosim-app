@@ -1035,6 +1035,12 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
 
 // ------------------------------------------------------------ resultados
 
+/// Modelo y fecha.
+pub(crate) fn run_label(r: &Run) -> String {
+    let t = r.summary.finished_utc.with_timezone(&chrono::Local);
+    format!("{} — {}", r.summary.model, t.format("%d/%m/%Y %H:%M"))
+}
+
 pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
     if app.open.is_none() {
         ui.label(muted("Sin proyecto abierto."));
@@ -1049,15 +1055,11 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         return;
     }
     s.shown = s.shown.min(runs.len() - 1);
-    let local = |r: &Run| {
-        let t = r.summary.finished_utc.with_timezone(&chrono::Local);
-        format!("{} — {}", r.summary.model, t.format("%d/%m/%Y %H:%M"))
-    };
     ui.horizontal_wrapped(|ui| {
         let items: Vec<_> = runs
             .iter()
             .enumerate()
-            .map(|(i, r)| (i, local(r)))
+            .map(|(i, r)| (i, run_label(r)))
             .collect();
         combo(ui, "runs", &mut s.shown, &items);
         let kinds: Vec<_> = Kind::ALL

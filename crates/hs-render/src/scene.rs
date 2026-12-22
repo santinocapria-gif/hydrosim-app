@@ -410,6 +410,10 @@ impl Scene {
         Ok(())
     }
 
+    pub fn has_grid(&self) -> bool {
+        self.has_grid
+    }
+
     /// Instantes entre los que se dibuja (`Style::blend`). Para uno solo, los
     /// dos iguales.
     pub fn set_states(&mut self, queue: &wgpu::Queue, a: State, b: State) -> HsResult<()> {

@@ -1,5 +1,23 @@
 # Changelog
 
+## [Sin publicar] — Fase 6: Visualización avanzada
+### Agregado
+- Vista 3D de resultados: superficie del agua coloreada por tirante o velocidad, fondo del modelo, flechas de velocidad, partículas trazadoras, edificios, geometría apoyada en el terreno y red enterrada con el nivel de cada cámara y el llenado de los conductos en el instante mostrado.
+- Panel Línea de tiempo: reproducir, pausar, velocidad, instante anterior y siguiente, y arrastre sobre la lluvia. Mueve a la vez las vistas 2D y 3D.
+- Consulta en un punto: curva de tirante con clic en la vista 3D o clic derecho en la 2D.
+- Corrida en vivo: las vistas muestran cada instante apenas se guarda.
+- `hs-simulation::frames`: lectura de instantes y de la escena simulada (fondo, edificios y red), con la corrida terminada o en marcha. Las corridas guardan además el fondo de la malla (`fondo.tif`); para las anteriores se rearma.
+
+### Cambiado
+- El instante de los mapas 2D se elige con la línea de tiempo.
+- ADR-016: los resultados siguen en GeoTIFF; la lectura medida alcanza para reproducir.
+
+### Limitaciones conocidas
+- **Fluidez con 1 millón de celdas sin medir en una placa de video**: el entorno de desarrollo no tiene. La línea de tiempo muestra los cuadros por segundo para comprobarlo.
+- La transición entre instantes es una interpolación lineal para ver el movimiento, no un resultado. Se puede desactivar.
+- Los edificios se dibujan con una altura fija elegida por el usuario.
+- El terreno se dibuja con hasta 1024 vértices por lado; el fondo del modelo, completo. Sin niveles de detalle.
+
 ## [Sin publicar] — Fase 5: Red de drenaje y acoplamiento
 ### Agregado
 - `hs-model::network`: cámaras, reservorios, descargas, conductos (circular, rectangular, trapecial, ovoide), vertederos, orificios, bombas y sumideros. Obstrucción parcial, cierre total en un instante y clapetas.

@@ -285,6 +285,15 @@ pub(crate) fn busy(app: &AppState) -> bool {
     })
 }
 
+/// De punta a punta en alrededor de medio minuto.
+fn default_speed(duration: f64) -> f64 {
+    let d = |s: f64| (duration / 30.0 / s).max(1e-9).ln().abs();
+    SPEEDS
+        .into_iter()
+        .min_by(|a, b| d(*a).total_cmp(&d(*b)))
+        .expect("hay velocidades")
+}
+
 /// Qué corrida corresponde mostrar.
 fn wanted(app: &AppState) -> Option<(Frames, Option<Run>)> {
     if app.playback.follow
@@ -310,14 +319,7 @@ pub(crate) fn poll(app: &mut AppState, ctx: &egui::Context) {
         .is_some_and(|s| s.frames.dir == frames.dir);
     if !same {
         let duration = frames.times.last().copied().unwrap_or(0.0);
-        // De punta a punta en alrededor de medio minuto.
-        p.speed = *SPEEDS
-            .iter()
-            .min_by(|a, b| {
-                let d = |s: f64| (duration / 30.0 / s).max(1e-9).ln().abs();
-                d(**a).total_cmp(&d(**b))
-            })
-            .expect("hay velocidades");
+        p.speed = default_speed(duration);
         p.source = Some(Source::new(p.next_id, frames, finished));
         p.next_id += 1;
         p.playing = false;
@@ -329,7 +331,7 @@ pub(crate) fn poll(app: &mut AppState, ctx: &egui::Context) {
             // Terminó: los topes pasan a ser los de toda la corrida.
             s.live = false;
             s.read_static(finished);
-            p.speed = SPEEDS[3].max(p.speed);
+            p.speed = default_speed(frames.times.last().copied().unwrap_or(0.0));
         }
         s.frames = frames;
     }
@@ -674,6 +676,10 @@ pub(crate) fn controls(app: &mut AppState, ui: &mut egui::Ui) {
         if p.waiting {
             ui.spinner();
         }
+        if p.playing {
+            let dt = ui.input(|i| i.stable_dt).max(1e-3);
+            ui.label(muted(format!("{:.0} cuadros/s", 1.0 / dt)));
+        }
     }
     if play {
         crate::surface_ui::show_frames(app);
@@ -689,7 +695,15 @@ pub(crate) fn panel(app: &mut AppState, ui: &mut egui::Ui) {
         ui.label(muted("Sin corridas. Superficie 2D > Simular."));
         return;
     }
-    ui.horizontal_wrapped(|ui| controls(app, ui));
+    ui.horizontal_wrapped(|ui| {
+        controls(app, ui);
+        if !app.playback.is_live()
+            && let Some(r) = crate::surface_ui::chosen_run(app)
+        {
+            ui.separator();
+            ui.label(muted(crate::surface_ui::run_label(r)));
+        }
+    });
     let p = &mut app.playback;
     let Some(s) = &p.source else { return };
     let end = s.frames.times.last().copied().unwrap_or(0.0);
