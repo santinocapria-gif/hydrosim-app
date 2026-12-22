@@ -165,3 +165,19 @@ fn validation_flags_bad_polygons() {
     let short = Geometry::LineString(vec![[0.0, 0.0, 0.0]]);
     assert!(matches!(validate(&short)[0], Issue::TooFewVertices { .. }));
 }
+
+/// Quitar una capa olvida sólo sus ediciones.
+#[test]
+fn forgetting_a_layer_keeps_the_others_undoable() {
+    let layer = || VectorLayer::new("L", "".into(), "".into());
+    let mut layers = [layer(), layer()];
+    let mut h = History::default();
+    let line = || Geometry::LineString(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    for l in &mut layers {
+        h.add(l, FeatureClass::Street, line(), "Dibujar línea");
+    }
+    h.forget(&layers[1].id.to_string());
+    assert!(h.undo(&mut layers).is_some());
+    assert!(layers[0].features.is_empty() && layers[1].features.len() == 1);
+    assert!(!h.can_undo());
+}

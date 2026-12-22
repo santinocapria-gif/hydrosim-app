@@ -1,5 +1,5 @@
 use hs_core::HsError;
-use hs_model::{Project, Scenario};
+use hs_model::Project;
 use hs_project::ProjectStore;
 
 fn pkg(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -12,7 +12,6 @@ fn save_open_roundtrip_is_identical() {
     let mut p = Project::new("Barrio Sur");
     p.info.description = "Cuenca urbana — ñandú, cotas IGN".into();
     p.info.crs = Some("EPSG:5347".into());
-    p.scenarios.push(Scenario::new("Sumideros obstruidos 50%"));
     let mut s = ProjectStore::create(&pkg(&d), &p).unwrap();
     p.info.author = "S.".into();
     s.save(&p).unwrap();
@@ -31,14 +30,17 @@ fn detects_unclean_shutdown_and_recovers_autosave() {
     let mut p = Project::new("P");
     let s = ProjectStore::create(&pkg(&d), &p).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    p.scenarios.push(Scenario::new("Cambio no guardado"));
+    p.info.author = "Cambio no guardado".into();
     s.autosave(&p).unwrap();
     drop(s); // simula cierre inesperado: no se llama close()
 
     let o = ProjectStore::open(&pkg(&d)).unwrap();
     assert!(o.unclean_shutdown);
     assert!(o.recovery_available);
-    assert_eq!(o.project.scenarios.len(), 1, "la base principal no cambia");
+    assert!(
+        o.project.info.author.is_empty(),
+        "la base principal no cambia"
+    );
     let rec = o.store.load_recovery().unwrap();
     assert_eq!(rec, p);
     // Si se cierra sin decidir, se vuelve a ofrecer.
@@ -80,7 +82,6 @@ fn duplicate_gets_new_identity() {
     let o = ProjectStore::open(&dest).unwrap();
     assert_eq!(o.project.info.name, "Copia");
     assert_ne!(o.project.info.id, p.info.id);
-    assert_eq!(o.project.scenarios, p.scenarios);
     assert_eq!(o.project.info.description, "sin guardar");
     o.store.close().unwrap();
 }
@@ -408,7 +409,7 @@ fn reading_leaves_the_open_session_alone() {
     let mut p = Project::new("P");
     let s = ProjectStore::create(&pkg(&d), &p).unwrap();
     let saved = p.clone();
-    p.scenarios.push(Scenario::new("Sin guardar"));
+    p.info.author = "Sin guardar".into();
     s.autosave(&p).unwrap();
 
     assert_eq!(ProjectStore::read(&pkg(&d)).unwrap(), saved);
@@ -460,8 +461,11 @@ fn recovers_an_autosave_of_an_older_version() {
     p.info.author = "A".into();
     s.autosave(&p).unwrap();
     let c = rusqlite::Connection::open(pkg(&d).join("recovery/autosave.sqlite")).unwrap();
-    c.execute_batch("DROP TABLE network; UPDATE meta SET value='5' WHERE key='schema_version'")
-        .unwrap();
+    c.execute_batch(
+        "DROP TABLE network; CREATE TABLE scenario (id TEXT);
+         UPDATE meta SET value='5' WHERE key='schema_version'",
+    )
+    .unwrap();
     drop(c);
     assert_eq!(s.load_recovery().unwrap().info.author, "A");
 }

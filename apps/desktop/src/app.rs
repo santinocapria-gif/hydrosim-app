@@ -4,7 +4,7 @@ use crate::theme;
 use crate::worker::{self, Worker, WorkerMessage};
 use eframe::egui::{self, RichText};
 use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
-use hs_model::{Project, Scenario};
+use hs_model::Project;
 use hs_project::{PACKAGE_EXT, ProjectStore};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -65,7 +65,6 @@ pub(crate) struct OpenProject {
     pub(crate) project: Project,
     pub(crate) dirty: bool,
     last_autosave: Instant,
-    selected_scenario: usize,
 }
 
 /// Diálogos modales simples.
@@ -74,6 +73,7 @@ enum Modal {
     NewProject { name: String },
     Recovery,
     ConfirmDiscard { then: AfterDiscard },
+    Remove(crate::edits::Item),
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +112,7 @@ pub(crate) struct AppState {
     pub(crate) view3d: crate::view3d::View3d,
     pub(crate) post: crate::post_ui::PostUi,
     pub(crate) gpu: crate::gpu_ui::GpuUi,
+    pub(crate) edits: crate::edits::Edits,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -146,6 +147,7 @@ impl AppState {
             view3d: Default::default(),
             post: Default::default(),
             gpu: Default::default(),
+            edits: Default::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -160,11 +162,16 @@ impl AppState {
             Level::Warn => tracing::warn!("{text}"),
             Level::Error => tracing::error!("{text}"),
         }
-        let time = chrono_like_now();
+        let time = chrono::Local::now().format("%H:%M:%S").to_string();
         self.log.push(LogLine { time, level, text });
         if self.log.len() > 2000 {
             self.log.drain(0..500);
         }
+    }
+
+    /// Pide confirmación para quitar algo del proyecto.
+    pub(crate) fn ask_removal(&mut self, item: crate::edits::Item) {
+        self.modal = Modal::Remove(item);
     }
 
     fn is_dirty(&self) -> bool {
@@ -204,21 +211,11 @@ impl AppState {
         else {
             return;
         };
-        let safe: String = name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let path = parent.join(format!("{}.{PACKAGE_EXT}", safe.trim()));
-        self.close_project();
+        let path = parent.join(folder_name(&name));
         let project = Project::new(name);
         match ProjectStore::create(&path, &project) {
             Ok(store) => {
+                self.close_project();
                 self.adopt(store, project);
                 self.push_log(
                     Level::Info,
@@ -270,13 +267,13 @@ impl AppState {
         self.playback = Default::default();
         self.view3d.reset();
         self.post = Default::default();
+        self.edits = Default::default();
         self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
             store,
             project,
             dirty: false,
             last_autosave: Instant::now(),
-            selected_scenario: 0,
         });
     }
 
@@ -310,7 +307,7 @@ impl AppState {
             return;
         };
         let name = format!("{} (copia)", o.project.info.name);
-        let dest = parent.join(format!("{name}.{PACKAGE_EXT}"));
+        let dest = parent.join(folder_name(&name));
         let r = o.store.duplicate_to(&o.project, &dest, &name);
         match r {
             Ok(()) => self.push_log(
@@ -330,6 +327,7 @@ impl AppState {
         self.playback = Default::default();
         self.view3d.reset();
         self.post = Default::default();
+        self.edits = Default::default();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             // Sin respuesta a la recuperación, sigue disponible.
@@ -614,6 +612,33 @@ impl AppState {
                     }
                 }
             }
+            Modal::Remove(item) => {
+                let item = *item;
+                let mut choice = None;
+                let name = (self.open.as_ref()).and_then(|o| item.name(&o.project));
+                dialog(ctx, "Quitar del proyecto", |ui| {
+                    ui.label(format!("¿Quitar '{}'?", name.unwrap_or("?")));
+                    ui.label(
+                        RichText::new("No se puede deshacer. Las corridas ya hechas no cambian.")
+                            .color(theme::MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Quitar").clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                });
+                if let Some(yes) = choice {
+                    self.modal = Modal::None;
+                    if yes {
+                        crate::edits::remove(self, item);
+                    }
+                    return;
+                }
+            }
             Modal::ConfirmDiscard { then } => {
                 let then = *then;
                 let mut choice = None;
@@ -722,8 +747,12 @@ impl eframe::App for HydrosimApp {
                 (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z), redo)
             });
             if undo || redo {
-                // Deshace lo que se está editando en la Vista 2D.
-                if crate::network_ui::editing(st) {
+                let tab = self.dock.find_active_focused().map(|(_, t)| *t);
+                // Deshace lo de la pestaña en uso; en la Vista 2D, lo que se
+                // está editando.
+                if matches!(tab, Some(Tab::Hydrology | Tab::Surface)) {
+                    crate::edits::undo_redo(st, undo);
+                } else if tab == Some(Tab::Network) || crate::network_ui::editing(st) {
                     crate::network_ui::undo_redo(st, undo);
                 } else {
                     crate::vector_ui::undo_redo(st, undo);
@@ -827,9 +856,9 @@ impl TabViewer for Viewer<'_> {
             Tab::Activity => activity(app, ui),
             Tab::View2D => crate::terrain_ui::view2d(app, ui),
             Tab::View3D => crate::view3d::view(app, ui, self.render_state),
-            Tab::Hydrology => crate::hydro_ui::panel(app, ui),
+            Tab::Hydrology => crate::edits::watch(app, ui, crate::hydro_ui::panel),
             Tab::Network => crate::network_ui::panel(app, ui),
-            Tab::Surface => crate::surface_ui::panel(app, ui),
+            Tab::Surface => crate::edits::watch(app, ui, crate::surface_ui::panel),
             Tab::Layers => crate::terrain_ui::layers_panel(app, ui),
             Tab::Results => crate::surface_ui::results(app, ui),
             Tab::Timeline => crate::playback::panel(app, ui),
@@ -845,18 +874,6 @@ fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {
     egui::CollapsingHeader::new(RichText::new(&o.project.info.name).strong())
         .default_open(true)
         .show(ui, |ui| {
-            egui::CollapsingHeader::new("Escenarios")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for (i, s) in o.project.scenarios.iter().enumerate() {
-                        if ui
-                            .selectable_label(o.selected_scenario == i, &s.name)
-                            .clicked()
-                        {
-                            o.selected_scenario = i;
-                        }
-                    }
-                });
             egui::CollapsingHeader::new(format!("Terreno ({})", o.project.terrains.len()))
                 .default_open(true)
                 .show(ui, |ui| {
@@ -945,38 +962,6 @@ fn properties(app: &mut AppState, ui: &mut egui::Ui) {
             );
             ui.end_row();
         });
-    ui.separator();
-    ui.label(RichText::new("Escenario seleccionado").strong());
-    let n = o.project.scenarios.len();
-    if let Some(s) = o.project.scenarios.get_mut(o.selected_scenario) {
-        egui::Grid::new("scen")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Nombre");
-                changed |= ui.text_edit_singleline(&mut s.name).changed();
-                ui.end_row();
-                ui.label("Descripción");
-                changed |= ui.text_edit_multiline(&mut s.description).changed();
-                ui.end_row();
-            });
-    }
-    ui.horizontal(|ui| {
-        if ui.button("Agregar escenario").clicked() {
-            let name = format!("Escenario {}", n + 1);
-            o.project.scenarios.push(Scenario::new(name));
-            o.selected_scenario = n;
-            changed = true;
-        }
-        if ui
-            .add_enabled(n > 1, egui::Button::new("Eliminar escenario"))
-            .clicked()
-        {
-            o.project.scenarios.remove(o.selected_scenario);
-            o.selected_scenario = o.selected_scenario.saturating_sub(1);
-            changed = true;
-        }
-    });
     if let Err(e) = o.project.validate() {
         ui.label(RichText::new(format!("No se puede guardar: {e}")).color(theme::ERROR));
     }
@@ -1095,6 +1080,26 @@ fn default_layout() -> DockState<Tab> {
     d
 }
 
-fn chrono_like_now() -> String {
-    chrono::Utc::now().format("%H:%M:%S").to_string()
+/// Nombre de carpeta para un proyecto: sin lo que Windows no admite.
+fn folder_name(project: &str) -> String {
+    let safe: String = project
+        .chars()
+        .map(|c| match c {
+            ' ' | '-' | '_' | '(' | ')' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect();
+    format!("{}.{PACKAGE_EXT}", safe.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_valid_on_windows() {
+        assert_eq!(folder_name("Barrio A/B: norte "), "Barrio A_B_ norte.hsim");
+        assert_eq!(folder_name("Ñandú (copia)"), "Ñandú (copia).hsim");
+    }
 }

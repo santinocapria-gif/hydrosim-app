@@ -13,12 +13,12 @@ use crate::worker::{self, Worker, WorkerMessage};
 use eframe::egui::{self, Color32, ColorImage, RichText, Stroke, TextureHandle, TextureOptions};
 use hs_gis::Raster;
 use hs_mesh::{Grid, Side};
-use hs_model::Project;
 use hs_model::surface::{
     BoundaryCondition, BoundaryLine, Coarsening, CrestLines, Equations, FeatureRef, MaterialZone,
     RatingCurve, SurfaceModel, TimeSeries,
 };
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
+use hs_model::{Project, last_number};
 use hs_post::map::Scale;
 use hs_render::colormap::{WATER, sample};
 use hs_simulation::results::new_run_dir;
@@ -549,10 +549,10 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
             && let Some(terrain) = ready
             && let Some(t) = p.terrains.iter().find(|t| t.id == terrain)
         {
-            let n = p.surface_models.len();
+            let last = last_number("Modelo ", p.surface_models.iter().map(|m| &m.name));
             p.surface_models.push(SurfaceModel {
                 id: Uuid::new_v4(),
-                name: format!("Modelo {}", n + 1),
+                name: format!("Modelo {}", last + 1),
                 terrain,
                 cell_size: (t.cell_size() * 100.0).round().max(1.0) / 100.0,
                 domain: None,
@@ -575,7 +575,7 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 coarsening: None,
                 crests: vec![],
             });
-            *sel = n;
+            *sel = p.surface_models.len() - 1;
             changed = true;
         }
     });
@@ -586,20 +586,31 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
     }
     *sel = (*sel).min(p.surface_models.len().saturating_sub(1));
     let i = *sel;
-    let mut remove = false;
+    let mut action = None;
     if let Some(mut m) = p.surface_models.get(i).cloned() {
         let before = m.clone();
         ui.separator();
-        remove = editor(ui, p, &mut m, &selected);
+        action = editor(ui, p, &mut m, &selected);
         if m != before {
             p.surface_models[i] = m;
             changed = true;
         }
     }
-    if remove {
-        p.surface_models.remove(i);
-        *sel = i.saturating_sub(1);
-        changed = true;
+    match action {
+        Some(Action::Remove) => {
+            p.surface_models.remove(i);
+            *sel = i.saturating_sub(1);
+            changed = true;
+        }
+        Some(Action::Duplicate) => {
+            let mut m = p.surface_models[i].clone();
+            m.id = Uuid::new_v4();
+            m.name += " (copia)";
+            p.surface_models.insert(i + 1, m);
+            *sel = i + 1;
+            changed = true;
+        }
+        None => {}
     }
     if changed {
         app.surface.error = None;
@@ -733,14 +744,19 @@ fn crests(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
     });
 }
 
-/// Devuelve si se pidió eliminar el modelo.
+/// Qué hacer con el modelo entero.
+enum Action {
+    Remove,
+    Duplicate,
+}
+
 fn editor(
     ui: &mut egui::Ui,
     p: &Project,
     m: &mut SurfaceModel,
     selected: &[(FeatureRef, bool)],
-) -> bool {
-    let mut remove = false;
+) -> Option<Action> {
+    let mut action = None;
     let id = m.id;
     egui::Grid::new(("surface", id))
         .num_columns(2)
@@ -749,7 +765,15 @@ fn editor(
             ui.label("Nombre");
             ui.horizontal(|ui| {
                 ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut m.name));
-                remove = ui.button("Eliminar modelo").clicked();
+                let r = ui.button("Duplicar").on_hover_text(
+                    "Para probar una variante y comparar las dos corridas en Resultados.",
+                );
+                if r.clicked() {
+                    action = Some(Action::Duplicate);
+                }
+                if ui.button("Eliminar modelo").clicked() {
+                    action = Some(Action::Remove);
+                }
             });
             ui.end_row();
 
@@ -913,8 +937,9 @@ fn editor(
             .clicked()
         {
             for (line, _) in selected {
+                let last = last_number("Borde ", m.boundaries.iter().map(|b| &b.name));
                 m.boundaries.push(BoundaryLine {
-                    name: format!("Borde {}", m.boundaries.len() + 1),
+                    name: format!("Borde {}", last + 1),
                     line: *line,
                     condition: BoundaryCondition::FreeFall,
                 });
@@ -938,7 +963,7 @@ fn editor(
             ui.indent("cond", |ui| condition(ui, c, false));
         }
     });
-    remove
+    action
 }
 
 fn polygons(l: &VectorLayer, class: FeatureClass) -> usize {
@@ -1095,7 +1120,14 @@ pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, 
                 .map_or(1e6, |q| (q.0 / MIN - 0.01).max(lo));
             let mut t = s.points[k].0 / MIN;
             if ui
-                .add(egui::DragValue::new(&mut t).range(lo..=hi).speed(0.5))
+                .add(
+                    // Una serie importada puede venir más seguida que lo que
+                    // deja escribir la tabla: no se toca.
+                    egui::DragValue::new(&mut t)
+                        .range(lo..=hi)
+                        .clamp_existing_to_range(false)
+                        .speed(0.5),
+                )
                 .changed()
             {
                 s.points[k].0 = t * MIN;
@@ -1335,6 +1367,8 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         ui.checkbox(&mut s.show_map, "Mostrar en la Vista 2D");
         ui.label("desde");
         unit_drag(ui, &mut s.min_depth, 0.01, " cm de agua", 1000.0, 0.1);
+        // Con cero, lo seco también contaría como agua.
+        s.min_depth = s.min_depth.max(1e-4);
     });
     if s.kind.is_frame() {
         ui.horizontal_wrapped(|ui| crate::playback::controls(app, ui));

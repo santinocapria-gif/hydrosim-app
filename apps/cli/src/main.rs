@@ -195,14 +195,6 @@ fn main() -> Result<()> {
                 p.info.crs.as_deref().unwrap_or("(sin definir)")
             );
             println!("Creado:      {}", p.info.created_utc);
-            println!(
-                "Escenarios:  {}",
-                p.scenarios
-                    .iter()
-                    .map(|s| s.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
             for t in &p.terrains {
                 println!(
                     "Terreno:     {} — {}×{} celdas de {:.3}, {}{}",
@@ -255,7 +247,7 @@ fn main() -> Result<()> {
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or("Terreno".into());
-                let (layer, _) = hs_terrain::import_raster(root, &file, &name, crs)?;
+                let (layer, raster) = hs_terrain::import_raster(root, &file, &name, crs)?;
                 println!(
                     "Importado: {} ({}×{}, {})",
                     layer.name, layer.width, layer.height, layer.crs_label
@@ -264,14 +256,7 @@ fn main() -> Result<()> {
                     println!("  ADVERTENCIA: {w}");
                 }
                 if p.info.crs.is_none() {
-                    p.info.crs = layer.crs_wkt.as_ref().and(Some(
-                        layer
-                            .crs_label
-                            .split(" — ")
-                            .next()
-                            .unwrap_or("")
-                            .to_string(),
-                    ));
+                    p.info.crs = raster.crs.as_ref().map(hs_gis::Crs::definition);
                 }
                 p.terrains.push(layer);
                 Ok(())
@@ -292,6 +277,7 @@ fn main() -> Result<()> {
                 let probe = hs_cad::read_cad(&file, 0.02)?;
                 let unit = hs_cad::insunits_to_meters(probe.insunits).map(|u| u.1);
                 let scale = scale.or(unit).unwrap_or(1.0);
+                anyhow::ensure!(scale > 0.0, "--scale tiene que ser positivo");
                 let d = hs_cad::read_cad(&file, 0.02 / scale)?;
                 let opts = hs_cad::ImportOptions {
                     scale,

@@ -45,9 +45,11 @@ impl History {
     pub fn redo_label(&self) -> Option<&str> {
         self.redo.last().map(|e| e.label.as_str())
     }
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
+    /// Olvida las ediciones de una capa que se quitó. Las demás no dependen de
+    /// ellas.
+    pub fn forget(&mut self, layer: &str) {
+        self.undo.retain(|e| e.layer != layer);
+        self.redo.retain(|e| e.layer != layer);
     }
 
     fn record(&mut self, e: Edit) {

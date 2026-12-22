@@ -274,6 +274,15 @@ fn join_holes(exterior: &[Vertex], holes: &[Vec<Vertex>]) -> Vec<Vertex> {
     ring
 }
 
+/// Triángulos de un polígono con huecos. Para visualización.
+pub fn triangulate(exterior: &[Vertex], holes: &[Vec<Vertex>]) -> Vec<[Vertex; 3]> {
+    let ring = join_holes(exterior, holes);
+    triangulate_ring(&ring)
+        .into_iter()
+        .map(|t| t.map(|k| ring[k]))
+        .collect()
+}
+
 /// Prisma recto: techo y paredes, sin piso. Triángulos con la normal de cada
 /// vértice, hacia afuera. Para visualización.
 pub fn prism(
@@ -283,9 +292,8 @@ pub fn prism(
     top: f64,
 ) -> Vec<(Vertex, [f32; 3])> {
     let mut out = Vec::new();
-    let roof = join_holes(exterior, holes);
-    for t in triangulate_ring(&roof) {
-        out.extend(t.map(|k| ([roof[k][0], roof[k][1], top], [0.0, 0.0, 1.0])));
+    for t in triangulate(exterior, holes) {
+        out.extend(t.map(|v| ([v[0], v[1], top], [0.0, 0.0, 1.0])));
     }
     for (r, outer) in std::iter::once((exterior, true)).chain(holes.iter().map(|h| (&h[..], false)))
     {

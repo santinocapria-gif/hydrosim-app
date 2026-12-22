@@ -1,13 +1,12 @@
 //! HYDROSIM — aplicación de escritorio.
 //!
-//! Fase 1: layout profesional acoplable, ciclo de vida del proyecto
-//! (nuevo/abrir/guardar/duplicar/cerrar, autoguardado, recuperación),
-//! registro de actividad y ejecución de redes SWMM en el proceso worker.
-//! Las vistas que pertenecen a fases futuras se muestran como tales.
+//! Paneles acoplables, ciclo de vida del proyecto, edición de los datos, vistas
+//! 2D y 3D y resultados. El cálculo corre en `hydrosim-worker`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod edits;
 mod gpu_ui;
 mod hydro_ui;
 mod network_ui;

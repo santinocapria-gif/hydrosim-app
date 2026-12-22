@@ -2,6 +2,7 @@
 //! capas y vistas 2D/3D. El trabajo pesado corre en hilos de fondo.
 
 use crate::app::{AppState, Level};
+use crate::edits::Item;
 use crate::theme;
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, Vec2};
 use hs_gis::{ARGENTINA_CRS, Crs, Raster};
@@ -27,6 +28,10 @@ enum Job {
     Loaded {
         id: Uuid,
         raster: Arc<Raster>,
+    },
+    NotLoaded {
+        id: Uuid,
+        error: String,
     },
     Failed(String),
 }
@@ -147,6 +152,8 @@ impl Default for View2d {
 pub(crate) struct TerrainUi {
     cache: HashMap<Uuid, Arc<Raster>>,
     loading: Option<Uuid>,
+    /// Capa que no se pudo cargar: no reintentar en cada cuadro.
+    failed: Option<Uuid>,
     pub(crate) active: Option<Uuid>,
     modal: Option<Modal>,
     jobs: Vec<Receiver<Job>>,
@@ -283,16 +290,19 @@ pub(crate) fn poll(app: &mut AppState) {
                     app.terrain.loading = None;
                 }
             }
-            Job::Failed(e) => {
+            Job::NotLoaded { id, error } => {
                 app.terrain.loading = None;
-                app.push_log(Level::Error, e);
+                app.terrain.failed = Some(id);
+                app.push_log(Level::Error, error);
             }
+            Job::Failed(e) => app.push_log(Level::Error, e),
         }
     }
     // carga perezosa de la capa activa
     if let Some(id) = app.terrain.active
         && !app.terrain.cache.contains_key(&id)
         && app.terrain.loading.is_none()
+        && app.terrain.failed != Some(id)
         && let (Some(r), Some(l)) = (root(app), layer(app, id).cloned())
     {
         app.terrain.loading = Some(id);
@@ -304,7 +314,10 @@ pub(crate) fn poll(app: &mut AppState) {
                     id,
                     raster: Arc::new(raster),
                 },
-                Err(e) => Job::Failed(format!("No se pudo cargar '{}': {e}", l.name)),
+                Err(e) => Job::NotLoaded {
+                    id,
+                    error: format!("No se pudo cargar '{}': {e}", l.name),
+                },
             },
         );
     }
@@ -334,10 +347,7 @@ fn add_layer(app: &mut AppState, layer: TerrainLayer, raster: Arc<Raster>) {
     let name = layer.name.clone();
     let warnings = layer.warnings.clone();
     let label = layer.crs_label.clone();
-    let epsg_def = raster
-        .crs
-        .as_ref()
-        .map(|c| c.epsg.map(|e| format!("EPSG:{e}")).unwrap_or(c.wkt.clone()));
+    let epsg_def = raster.crs.as_ref().map(Crs::definition);
     let mut crs_note = None;
     if let Some(o) = app.open.as_mut() {
         match (&o.project.info.crs, &epsg_def) {
@@ -522,6 +532,18 @@ pub(crate) fn modals(app: &mut AppState, ctx: &egui::Context) {
     }
 }
 
+pub(crate) fn remove_layer(app: &mut AppState, id: Uuid) {
+    let Some(o) = app.open.as_mut() else { return };
+    o.project.terrains.retain(|t| t.id != id);
+    app.terrain.cache.remove(&id);
+    if app.terrain.active == Some(id) {
+        app.terrain.active = o.project.terrains.first().map(|t| t.id);
+        app.terrain.view2d.fit_pending = true;
+    }
+    crate::hydro_ui::forget_terrain(app, id);
+    crate::hydro_ui::dirty(app);
+}
+
 /// Indicador de trabajos en curso para la barra de estado.
 pub(crate) fn busy_label(app: &AppState) -> Option<String> {
     app.terrain.busy.first().cloned()
@@ -556,6 +578,7 @@ pub(crate) fn layers_panel(app: &mut AppState, ui: &mut egui::Ui) {
     }
     if let Some(id) = new_active {
         app.terrain.active = Some(id);
+        app.terrain.failed = None;
         app.terrain.view2d.fit_pending = true;
     }
     ui.separator();
@@ -572,6 +595,7 @@ pub(crate) fn properties(app: &mut AppState, ui: &mut egui::Ui) {
     };
     ui.separator();
     ui.label(RichText::new(format!("Terreno: {}", t.name)).strong());
+    crate::edits::remove_button(app, ui, Item::Terrain(id));
     egui::Grid::new("terrain_props")
         .num_columns(2)
         .spacing([12.0, 4.0])
@@ -637,6 +661,10 @@ pub(crate) fn placeholder(app: &AppState, ui: &mut egui::Ui) -> bool {
         ui.label(
             RichText::new("Sin terreno. Terreno > Importar DEM o puntos.").color(theme::MUTED),
         );
+        return true;
+    }
+    if app.terrain.failed == app.terrain.active {
+        ui.label(RichText::new("No se pudo cargar el terreno. Ver Registro.").color(theme::ERROR));
         return true;
     }
     if active_raster(app).is_none() {
@@ -768,7 +796,9 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 25, 28));
     let Some(ext) = extent else {
-        let msg = if app.terrain.active.is_some() {
+        let msg = if app.terrain.active.is_some() && app.terrain.failed == app.terrain.active {
+            "No se pudo cargar el terreno. Ver Registro."
+        } else if app.terrain.active.is_some() {
             "Cargando terreno…"
         } else {
             "Sin datos. Terreno > Importar DEM, o Geometría > Importar DXF/DWG."

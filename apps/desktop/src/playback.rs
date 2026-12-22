@@ -408,7 +408,9 @@ pub(crate) fn poll(app: &mut AppState, ctx: &egui::Context) {
         p.waiting = waiting;
         p.step = [(t - p.time) as f32, dt as f32];
         p.time = t;
-        if t >= end && !s.live {
+        let k = s.index(t);
+        let broken = waiting && (k..=k + 1).any(|k| s.failed.contains(&k));
+        if t >= end && !s.live || broken {
             p.playing = false;
         }
         ctx.request_repaint();

@@ -87,6 +87,14 @@ impl Crs {
         Ok(self.wkt == other.wkt || self.spatial_ref()? == other.spatial_ref()?)
     }
 
+    /// Texto que lo define y del que se puede volver a leer.
+    pub fn definition(&self) -> String {
+        match self.epsg {
+            Some(c) => format!("EPSG:{c}"),
+            None => self.wkt.clone(),
+        }
+    }
+
     /// Etiqueta corta para la interfaz.
     pub fn label(&self) -> String {
         match self.epsg {

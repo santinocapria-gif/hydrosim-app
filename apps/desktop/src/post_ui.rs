@@ -593,6 +593,7 @@ fn export(app: &mut AppState, ui: &mut egui::Ui, run: &Run) {
                 ui.horizontal(|ui| {
                     ui.label("Inundado desde");
                     unit_drag(ui, &mut app.post.wet, 0.01, " cm", 9.0, 0.1);
+                    app.post.wet = app.post.wet.max(1e-3);
                     ui.checkbox(&mut app.post.with_comparison, "Comparar con");
                     other_combo(app, ui, run);
                 });

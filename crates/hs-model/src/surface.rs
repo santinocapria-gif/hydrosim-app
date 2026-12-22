@@ -298,6 +298,17 @@ pub struct SurfaceModel {
 }
 
 impl SurfaceModel {
+    /// Capas vectoriales de las que toma algo.
+    pub fn layers(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.building_layers
+            .iter()
+            .copied()
+            .chain(self.zones.iter().map(|z| z.layer))
+            .chain(self.crests.iter().map(|c| c.layer))
+            .chain(self.boundaries.iter().map(|b| b.line.layer))
+            .chain(self.domain.map(|d| d.layer))
+    }
+
     pub fn validate(&self) -> HsResult<()> {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         check(!self.name.trim().is_empty(), "modelo sin nombre")?;

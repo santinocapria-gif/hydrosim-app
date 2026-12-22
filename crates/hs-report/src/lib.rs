@@ -57,13 +57,20 @@ struct Report<'a> {
     files: Vec<(String, Vec<u8>)>,
 }
 
+/// La escala de tirantes empieza en el mínimo y su segundo corte es 0,10 m.
+fn check_wet(wet: f64) -> HsResult<()> {
+    if 0.0 < wet && wet < 0.1 {
+        Ok(())
+    } else {
+        Err(HsError::InvalidInput(
+            "el tirante mínimo tiene que estar entre 0 y 0,10 m".into(),
+        ))
+    }
+}
+
 /// Informe en PDF.
 pub fn pdf(run: &Run, o: &Options) -> HsResult<Vec<u8>> {
-    if !(0.0 < o.wet && o.wet < 0.1) {
-        return Err(HsError::InvalidInput(
-            "el tirante mínimo del informe tiene que estar entre 0 y 0,10 m".into(),
-        ));
-    }
+    check_wet(o.wet)?;
     let job = load_job(&run.dir)?;
     let scene = load_scene(&run.dir)?;
     let hash = sha256(&run.dir.join(JOB_FILE))?;

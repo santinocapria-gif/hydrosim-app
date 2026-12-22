@@ -17,6 +17,7 @@ use hs_hydrology::storm::{
 use hs_model::hydrology::{
     Cover, Hyetograph, InfiltrationModel, MM, MM_H, Material, Storm, Subcatchment,
 };
+use hs_model::last_number;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_terrain::hydro::{Basins, FlowAnalysis, Polygon, analyze, basin_polygons};
 use std::sync::Arc;
@@ -233,6 +234,14 @@ pub(crate) fn poll(app: &mut AppState) {
     }
 }
 
+/// El terreno se quitó del proyecto: su análisis también.
+pub(crate) fn forget_terrain(app: &mut AppState, id: Uuid) {
+    let h = &mut app.hydro;
+    if h.analysis.as_ref().is_some_and(|a| a.terrain == id) {
+        (h.analysis, h.basins, h.tex) = (None, None, None);
+    }
+}
+
 fn spawn(app: &mut AppState, f: impl FnOnce() -> Job + Send + 'static) {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -323,33 +332,21 @@ fn materials(app: &mut AppState, ui: &mut egui::Ui) {
             ui.selectable_value(sel, i, &m.name);
         }
         if ui.button("+ Agregar material").clicked() {
-            let n = o.project.materials.len() + 1;
+            let n = last_number("Material ", o.project.materials.iter().map(|m| &m.name));
             o.project.materials.push(Material {
                 id: Uuid::new_v4(),
-                name: format!("Material {n}"),
+                name: format!("Material {}", n + 1),
                 manning_n: 0.0,
                 depression_m: 0.0,
                 infiltration: InfiltrationModel::Impervious,
                 source: String::new(),
             });
-            *sel = n - 1;
+            *sel = o.project.materials.len() - 1;
             changed = true;
         }
     });
     *sel = (*sel).min(o.project.materials.len().saturating_sub(1));
-    let users: Vec<String> = o
-        .project
-        .materials
-        .get(*sel)
-        .map(|m| {
-            o.project
-                .subcatchments
-                .iter()
-                .filter(|s| s.cover.iter().any(|c| c.material == m.id))
-                .map(|s| s.name.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let users = (o.project.materials.get(*sel)).map_or(Vec::new(), |m| o.project.users(m.id));
     let Some(m) = o.project.materials.get_mut(*sel) else {
         ui.label(muted(
             "Sin materiales. Cada uno reúne rugosidad, almacenamiento e infiltración.",
@@ -555,11 +552,15 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
     });
     *sel = (*sel).min(o.project.storms.len().saturating_sub(1));
     let mut remove = false;
+    let users = (o.project.storms.get(*sel)).map_or(Vec::new(), |s| o.project.users(s.id));
     if let Some(s) = o.project.storms.get_mut(*sel) {
         ui.horizontal(|ui| {
             ui.label("Nombre");
             changed |= ui.text_edit_singleline(&mut s.name).changed();
-            remove = ui.button("Eliminar tormenta").clicked();
+            remove = ui
+                .add_enabled(users.is_empty(), egui::Button::new("Eliminar tormenta"))
+                .on_disabled_hover_text(format!("En uso por: {}", users.join(", ")))
+                .clicked();
         });
         let h = &s.hyetograph;
         ui.label(format!(
@@ -583,9 +584,9 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
     ui.label(RichText::new("Nueva tormenta").strong());
     let made = storm_form(&mut app.hydro.form, ui);
     if let Some((hyetograph, description)) = made {
-        let n = o.project.storms.len();
+        let last = last_number("Tormenta ", o.project.storms.iter().map(|s| &s.name));
         let name = match app.hydro.form.name.trim() {
-            "" => format!("Tormenta {}", n + 1),
+            "" => format!("Tormenta {}", last + 1),
             s => s.to_string(),
         };
         o.project.storms.push(Storm {
@@ -594,7 +595,7 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
             hyetograph,
             description,
         });
-        app.hydro.storm = n;
+        app.hydro.storm = o.project.storms.len() - 1;
         app.hydro.form.name.clear();
         changed = true;
     }
@@ -781,7 +782,7 @@ fn build_storm(f: &StormForm) -> Result<Option<(Hyetograph, String)>, String> {
             else {
                 return Ok(None);
             };
-            let t = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+            let t = hs_simulation::inp::read_text(&p).map_err(|e| e.to_string())?;
             (
                 parse_series(&t, f.kind).map_err(|e| e.to_string())?,
                 format!("Archivo {}, {}", p.display(), kind_label(f.kind)),
@@ -1003,7 +1004,7 @@ fn subcatchments(app: &mut AppState, ui: &mut egui::Ui) {
     let Some(o) = app.open.as_mut() else { return };
     let ms = &o.project.materials;
     let mut changed = !add.is_empty();
-    let base = o.project.subcatchments.len();
+    let base = last_number("S", o.project.subcatchments.iter().map(|s| &s.name));
     for (k, mut s) in add.into_iter().enumerate() {
         s.name = format!("S{}", base + k + 1);
         o.project.subcatchments.push(s);
@@ -1269,7 +1270,7 @@ fn create_subcatchments(app: &mut AppState, material: Uuid) {
         crs.label(),
         crs.wkt.clone(),
     );
-    let base = o.project.subcatchments.len();
+    let base = last_number("S", o.project.subcatchments.iter().map(|s| &s.name));
     let mut subs = Vec::new();
     for (k, (basin, parts)) in b.basins.basins.iter().zip(&b.polygons).enumerate() {
         let name = format!("S{}", base + k + 1);

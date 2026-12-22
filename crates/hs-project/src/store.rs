@@ -3,7 +3,7 @@
 use crate::schema::{self, db};
 use chrono::{DateTime, Utc};
 use hs_core::{HsError, HsResult};
-use hs_model::{Project, ProjectInfo, Scenario};
+use hs_model::{Project, ProjectInfo};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs::{File, TryLockError};
@@ -398,14 +398,6 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
         ],
     )
     .map_err(db)?;
-    tx.execute("DELETE FROM scenario", []).map_err(db)?;
-    for (ord, s) in p.scenarios.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO scenario(id,ord,name,description) VALUES(?1,?2,?3,?4)",
-            params![s.id.to_string(), ord as i64, s.name, s.description],
-        )
-        .map_err(db)?;
-    }
     write_json(&tx, "terrain", &p.terrains, |t| t.id)?;
     write_json(&tx, "vector_layer", &p.vectors, |v| v.id)?;
     write_json(&tx, "material", &p.materials, |m| m.id)?;
@@ -419,8 +411,7 @@ fn write_project(conn: &mut Connection, p: &Project, op: &str) -> HsResult<()> {
             Utc::now().to_rfc3339(),
             op,
             format!(
-                "{} escenarios, {} terrenos, {} capas vectoriales, {} materiales, {} tormentas, {} subcuencas, {} modelos 2D, {} redes",
-                p.scenarios.len(),
+                "{} terrenos, {} capas vectoriales, {} materiales, {} tormentas, {} subcuencas, {} modelos 2D, {} redes",
                 p.terrains.len(),
                 p.vectors.len(),
                 p.materials.len(),
@@ -462,30 +453,8 @@ fn read_project(conn: &Connection) -> HsResult<Project> {
         modified_utc: parse_time(&info.5)?,
         crs: info.6,
     };
-    let mut st = conn
-        .prepare("SELECT id,name,description FROM scenario ORDER BY ord")
-        .map_err(db)?;
-    let rows = st
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(db)?;
-    let mut scenarios = Vec::new();
-    for row in rows {
-        let (id, name, description) = row.map_err(db)?;
-        scenarios.push(Scenario {
-            id: parse_uuid(&id)?,
-            name,
-            description,
-        });
-    }
     Ok(Project {
         info,
-        scenarios,
         terrains: read_json(conn, "terrain", "terreno")?,
         vectors: read_json(conn, "vector_layer", "capa vectorial")?,
         materials: read_json(conn, "material", "material")?,

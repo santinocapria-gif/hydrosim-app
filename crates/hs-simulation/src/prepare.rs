@@ -46,20 +46,11 @@ impl Job {
             .iter()
             .find(|m| m.id == model)
             .ok_or_else(|| HsError::InvalidInput("el modelo 2D no existe".into()))?;
-        let layers: Vec<Uuid> = m
-            .building_layers
-            .iter()
-            .copied()
-            .chain(m.zones.iter().map(|z| z.layer))
-            .chain(m.crests.iter().map(|c| c.layer))
-            .chain(m.boundaries.iter().map(|b| b.line.layer))
-            .chain(m.domain.map(|d| d.layer))
-            .collect();
+        let layers: Vec<Uuid> = m.layers().collect();
         let detailed =
             |v: &VectorLayer| m.coarsening.is_some() && v.count(FeatureClass::Detail) > 0;
         let mut p = Project::new(project.info.name.clone());
         p.info = project.info.clone();
-        p.scenarios = project.scenarios.clone();
         p.terrains = project.terrains.clone();
         p.vectors = project
             .vectors

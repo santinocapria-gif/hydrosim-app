@@ -2,15 +2,17 @@
 //! edición de polígonos y líneas con referencia a objetos y deshacer/rehacer.
 
 use crate::app::{AppState, Level};
+use crate::edits::Item;
 use crate::terrain_ui::{CrsPicker, MapXform};
 use crate::theme;
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use hs_cad::{CadDrawing, ImportOptions};
 use hs_gis::Crs;
+use hs_model::last_number;
 use hs_model::surface::FeatureRef;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_vector::algo::{
-    closest_on_segment, dist, length, point_in_ring, polygon_area, signed_area, triangulate_ring,
+    closest_on_segment, dist, length, point_in_ring, polygon_area, signed_area, triangulate,
 };
 use hs_vector::edit::History;
 use hs_vector::snap::{Snap, SnapExclude, SnapKind, edges, snap};
@@ -24,6 +26,8 @@ use uuid::Uuid;
 const SNAP_PX: f64 = 10.0;
 /// Tolerancia para tomar un vértice con el cursor, en píxeles.
 const GRAB_PX: f32 = 8.0;
+/// Pares de vértices de hueco y contorno hasta los que se rellena un polígono.
+const MAX_HOLE_CUTS: usize = 200_000;
 /// Flecha máxima al discretizar arcos del CAD, en metros.
 const ARC_TOL_M: f64 = 0.02;
 
@@ -225,9 +229,9 @@ fn new_draw_layer(app: &mut AppState) -> Option<Uuid> {
         return None;
     };
     let crs = Crs::from_user_input(&def).ok();
-    let n = o.project.vectors.len() + 1;
+    let n = last_number("Dibujo ", o.project.vectors.iter().map(|v| &v.name));
     let layer = VectorLayer::new(
-        format!("Dibujo {n}"),
+        format!("Dibujo {}", n + 1),
         crs.as_ref().map_or(def.clone(), |c| c.label()),
         crs.map(|c| c.wkt).unwrap_or_default(),
     );
@@ -245,6 +249,21 @@ pub(crate) fn add_layer(app: &mut AppState, layer: VectorLayer) {
     app.vector.active = Some(layer.id);
     app.vector.selection.clear();
     o.project.vectors.push(layer);
+    mark_changed(app);
+}
+
+/// Quita una capa y sus ediciones del historial.
+pub(crate) fn remove_layer(app: &mut AppState, id: Uuid) {
+    let Some(o) = app.open.as_mut() else { return };
+    o.project.vectors.retain(|l| l.id != id);
+    let v = &mut app.vector;
+    v.history.forget(&id.to_string());
+    v.hidden.remove(&id);
+    if v.active == Some(id) {
+        v.active = o.project.vectors.first().map(|l| l.id);
+        v.selection.clear();
+        v.drag = None;
+    }
     mark_changed(app);
 }
 
@@ -501,7 +520,7 @@ fn finish_import(app: &mut AppState, m: CadModal, crs: Crs) {
             format!("No se pudo copiar el CAD al proyecto: {e}"),
         ),
     }
-    let def = crs.epsg.map_or(crs.wkt.clone(), |e| format!("EPSG:{e}"));
+    let def = crs.definition();
     let id = layer.id;
     let n = layer.features.len();
     let Some(o) = app.open.as_mut() else { return };
@@ -590,6 +609,7 @@ pub(crate) fn properties(app: &mut AppState, ui: &mut egui::Ui) {
     };
     ui.separator();
     ui.label(RichText::new(format!("Capa vectorial: {}", l.name)).strong());
+    crate::edits::remove_button(app, ui, Item::Vector(id));
     ui.label(format!("CRS: {}", l.crs_label));
     if let Some(s) = &l.source_path {
         ui.label(format!("Origen: {s}"));
@@ -934,6 +954,8 @@ fn finish_draft(app: &mut AppState) {
         "Dibujar línea"
     };
     let Some(id) = app.vector.active else { return };
+    // Lo recién dibujado tiene que verse.
+    app.vector.hidden.remove(&id);
     let Some(o) = app.open.as_mut() else { return };
     if let Some(layer) = o.project.vectors.iter_mut().find(|l| l.id == id) {
         let fid = app.vector.history.add(layer, class, geometry, label);
@@ -1035,12 +1057,15 @@ fn rebuild_fill(app: &mut AppState) {
     for l in layers(app) {
         let mut out = Vec::new();
         for f in &l.features {
-            if let Geometry::Polygon { exterior, .. } = &f.geometry {
-                let c = class_color(f.class).gamma_multiply(0.35);
-                for t in triangulate_ring(exterior) {
-                    let p = |i: usize| [exterior[i][0], exterior[i][1]];
-                    out.push(([p(t[0]), p(t[1]), p(t[2])], c));
+            if let Geometry::Polygon { exterior, holes } = &f.geometry {
+                // Unir muchos huecos es lento: queda el contorno, sin relleno.
+                let inner: usize = holes.iter().map(Vec::len).sum();
+                if inner * exterior.len() > MAX_HOLE_CUTS {
+                    continue;
                 }
+                let c = class_color(f.class).gamma_multiply(0.35);
+                let t = triangulate(exterior, holes);
+                out.extend(t.into_iter().map(|t| (t.map(|v| [v[0], v[1]]), c)));
             }
         }
         tris.insert(l.id, out);

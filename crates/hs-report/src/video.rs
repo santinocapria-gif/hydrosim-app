@@ -387,6 +387,7 @@ pub fn depth_map(
     rate: f64,
     mut progress: impl FnMut(usize, usize) -> bool,
 ) -> HsResult<bool> {
+    crate::check_wet(wet)?;
     let scene = load_scene(&run.dir)?;
     let frames = run.frames();
     let scale = Scale::depth(wet);

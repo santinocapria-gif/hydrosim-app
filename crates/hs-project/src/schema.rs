@@ -88,9 +88,10 @@ const MIGRATIONS: &[&str] = &[
         json TEXT NOT NULL
     );
     "#,
-    // 6 -> 7 (Fases 8 y 9): mismas tablas. Los documentos JSON pueden traer
-    // campos y clases que las versiones anteriores no entienden.
-    "",
+    // 6 -> 7 (Fases 8 y 9): los documentos JSON pueden traer campos y clases que
+    // las versiones anteriores no entienden. Los escenarios sueltos no se usaban:
+    // cada modelo 2D es uno.
+    "DROP TABLE scenario;",
 ];
 
 pub(crate) fn current_version(conn: &Connection) -> HsResult<i64> {
