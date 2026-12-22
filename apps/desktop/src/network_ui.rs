@@ -759,7 +759,7 @@ fn row(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
 /// Cota en metros: admite negativas.
 fn level(ui: &mut egui::Ui, v: &mut f64) {
     ui.add(
-        egui::DragValue::new(v)
+        crate::number::drag(v)
             .speed(0.01)
             .max_decimals(3)
             .suffix(" m"),
@@ -869,7 +869,7 @@ fn node_editor(ui: &mut egui::Ui, n: &mut Node, terrain: Option<f64>) {
         }
         row(ui, "Posición", |ui| {
             for v in &mut n.position {
-                ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(2));
+                ui.add(crate::number::drag(v).speed(0.1).max_decimals(2));
             }
         });
     });
@@ -904,8 +904,8 @@ fn pairs(
         ui.end_row();
         let n = v.len();
         for (k, p) in v.iter_mut().enumerate() {
-            ui.add(egui::DragValue::new(&mut p.0).speed(0.01).max_decimals(3));
-            ui.add(egui::DragValue::new(&mut p.1).speed(0.01).max_decimals(4));
+            ui.add(crate::number::drag(&mut p.0).speed(0.01).max_decimals(3));
+            ui.add(crate::number::drag(&mut p.1).speed(0.01).max_decimals(4));
             if n > 1 && ui.button("Quitar").clicked() {
                 drop = Some(k);
             }
@@ -1130,7 +1130,7 @@ fn conduit_rows(ui: &mut egui::Ui, c: &mut Conduit, slope: Option<f64>, measured
         Section::Egg { height } => row(ui, "Altura", |ui| meters(ui, height)),
     }
     row(ui, "Conductos en paralelo", |ui| {
-        ui.add(egui::DragValue::new(&mut c.barrels).range(1..=50));
+        ui.add(crate::number::drag(&mut c.barrels).range(1..=50));
     });
     row(ui, "Fondo sobre el nodo", |ui| {
         for v in &mut c.offsets {
@@ -1209,7 +1209,7 @@ fn inlet_editor(ui: &mut egui::Ui, n: &mut Network, i: usize) {
         });
         row(ui, "Posición", |ui| {
             for v in &mut s.position {
-                ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(2));
+                ui.add(crate::number::drag(v).speed(0.1).max_decimals(2));
             }
         });
     });

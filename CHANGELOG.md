@@ -30,6 +30,9 @@
 - Validación: un caso con un valor inválido o con error de volumen mayor que 1e-8 no cumple.
 
 ### Corregido
+- Los campos numéricos aceptan la coma decimal: al escribir «0,5» se ignoraba lo que seguía a la coma, y no se podía achicar la celda.
+- Tamaño de celda: se afina al arrastrar y, si la malla pasa de 20 millones de celdas, se indica la celda mínima para esa extensión antes de simular.
+
 Cambian resultados. **Hay que repetir las corridas en que el agua pasa por encima de cordones, muros o escalones, y reimportar los DWG o DXF con bloques:**
 - **Sobre un cordón o un muro de una celda de ancho pasaba un tercio menos de agua que la debida.** El agua que sube un escalón ahora conserva su energía.
 - Bloques de AutoCAD con punto base distinto de cero: quedaban corridos.
