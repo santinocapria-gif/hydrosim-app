@@ -21,11 +21,13 @@ pub struct Snap {
     pub index: usize,
 }
 
-/// Qué ignorar al buscar (p. ej. el vértice que se está arrastrando).
-#[derive(Debug, Clone, Copy, Default)]
+/// Vértice que no se tiene en cuenta: el que se está arrastrando.
+#[derive(Debug, Clone, Copy)]
 pub struct SnapExclude {
-    pub feature: Option<u64>,
-    pub vertex: Option<usize>,
+    /// Posición de la capa en la lista: los ids sólo son únicos dentro de ella.
+    pub layer: usize,
+    pub feature: u64,
+    pub vertex: usize,
 }
 
 /// Aristas de una geometría como pares de índices sobre `vertices()`.
@@ -53,11 +55,19 @@ pub fn edges(g: &Geometry) -> Vec<(usize, usize)> {
 
 /// Busca el mejor punto de referencia dentro de `tol` (unidades del CRS).
 /// Prioriza vértices sobre aristas.
-pub fn snap(layers: &[&VectorLayer], p: [f64; 2], tol: f64, ex: SnapExclude) -> Option<Snap> {
+pub fn snap(
+    layers: &[&VectorLayer],
+    p: [f64; 2],
+    tol: f64,
+    ex: Option<SnapExclude>,
+) -> Option<Snap> {
     let mut best_v: Option<(f64, Snap)> = None;
     let mut best_e: Option<(f64, Snap)> = None;
-    for layer in layers {
+    for (l, layer) in layers.iter().enumerate() {
         for f in &layer.features {
+            let out = ex
+                .filter(|e| e.layer == l && e.feature == f.id)
+                .map(|e| e.vertex);
             let Some(b) = f.geometry.bounds() else {
                 continue;
             };
@@ -66,7 +76,7 @@ pub fn snap(layers: &[&VectorLayer], p: [f64; 2], tol: f64, ex: SnapExclude) -> 
             }
             let verts: Vec<_> = f.geometry.vertices().copied().collect();
             for (i, v) in verts.iter().enumerate() {
-                if ex.feature == Some(f.id) && ex.vertex == Some(i) {
+                if out == Some(i) {
                     continue;
                 }
                 let d = dist(p, [v[0], v[1]]);
@@ -83,7 +93,7 @@ pub fn snap(layers: &[&VectorLayer], p: [f64; 2], tol: f64, ex: SnapExclude) -> 
                 }
             }
             for (i, j) in edges(&f.geometry) {
-                if ex.feature == Some(f.id) && ex.vertex.is_some_and(|k| k == i || k == j) {
+                if out.is_some_and(|k| k == i || k == j) {
                     continue;
                 }
                 let (q, _) = closest_on_segment(p, verts[i], verts[j]);

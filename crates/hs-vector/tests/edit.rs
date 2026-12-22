@@ -29,24 +29,28 @@ fn snap_prefers_vertex_over_edge() {
         false,
     );
     // Cerca del vértice (10,0) y de la arista inferior: gana el vértice.
-    let s = snap(&[&l], [9.6, 0.2], 0.5, SnapExclude::default()).unwrap();
+    let s = snap(&[&l], [9.6, 0.2], 0.5, None).unwrap();
     assert_eq!(
         (s.kind, s.feature, s.index, s.point),
         (SnapKind::Vertex, id, 1, [10.0, 0.0])
     );
     // Sobre la arista lejos de vértices.
-    let s = snap(&[&l], [5.0, 0.3], 0.5, SnapExclude::default()).unwrap();
+    let s = snap(&[&l], [5.0, 0.3], 0.5, None).unwrap();
     assert_eq!(s.kind, SnapKind::Edge);
     assert!((s.point[0] - 5.0).abs() < 1e-12 && s.point[1].abs() < 1e-12);
     // Fuera de tolerancia.
-    assert!(snap(&[&l], [5.0, 5.0], 0.5, SnapExclude::default()).is_none());
+    assert!(snap(&[&l], [5.0, 5.0], 0.5, None).is_none());
     // Excluir el vértice arrastrado: no se referencia a sí mismo.
     let ex = SnapExclude {
-        feature: Some(id),
-        vertex: Some(1),
+        layer: 0,
+        feature: id,
+        vertex: 1,
     };
-    let s = snap(&[&l], [10.0, 0.0], 0.5, ex);
+    let s = snap(&[&l], [10.0, 0.0], 0.5, Some(ex));
     assert!(s.is_none(), "{s:?}");
+    // Los identificadores se repiten entre capas: la otra sigue atrayendo.
+    let s = snap(&[&l, &l.clone()], [10.0, 0.0], 0.5, Some(ex)).unwrap();
+    assert_eq!((s.kind, s.point), (SnapKind::Vertex, [10.0, 0.0]));
 }
 
 #[test]

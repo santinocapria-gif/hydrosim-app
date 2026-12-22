@@ -147,7 +147,8 @@ fn horton(
         // Recuperación de capacidad.
         let kr = -(0.02f64.ln()) / dry.max(1e-6 * 86_400.0);
         let wet = (1.0 - (-kd * *tp).exp()) * (-kr * dt).exp();
-        *tp = -(1.0 - wet).ln() / kd;
+        // Con un paso minúsculo `wet` redondea a 1: el logaritmo daría infinito.
+        *tp = -(1.0 - wet).max(f64::EPSILON).ln() / kd;
         if fmax.is_some() {
             *total = cum(*tp);
         }

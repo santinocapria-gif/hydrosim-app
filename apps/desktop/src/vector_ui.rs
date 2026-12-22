@@ -741,20 +741,21 @@ pub(crate) fn interact_and_paint(
     }
 
     // Referencia a objetos bajo el cursor.
-    let exclude = app
-        .vector
-        .drag
-        .as_ref()
-        .map_or(SnapExclude::default(), |d| SnapExclude {
-            feature: Some(d.feature),
-            vertex: Some(d.index),
-        });
     let snapped: Option<Snap> = match (hover, app.vector.snapping) {
         (Some(h), true) => {
             let visible: Vec<&VectorLayer> = layers(app)
                 .iter()
                 .filter(|l| !app.vector.hidden.contains(&l.id))
                 .collect();
+            let exclude = app.vector.drag.as_ref().and_then(|d| {
+                Some(SnapExclude {
+                    layer: visible
+                        .iter()
+                        .position(|l| app.vector.active == Some(l.id))?,
+                    feature: d.feature,
+                    vertex: d.index,
+                })
+            });
             let mut s = snap(&visible, h, tol, exclude);
             // También a los vértices del borrador en curso.
             if s.is_none_or(|s| s.kind != SnapKind::Vertex)
@@ -791,7 +792,8 @@ pub(crate) fn interact_and_paint(
                     polygon && app.vector.draft.len() >= 3 && dist(c, app.vector.draft[0]) <= tol;
                 if first_closes {
                     finish_draft(app);
-                } else if app.vector.draft.last() != Some(&c) {
+                } else if (app.vector.draft.last()).is_none_or(|l| dist(*l, c) > 2.0 * xf.scale) {
+                    // El segundo clic de un doble clic no agrega otro vértice.
                     app.vector.draft.push(c);
                 }
             }
@@ -922,6 +924,7 @@ fn finish_draft(app: &mut AppState) {
         return;
     }
     if app.vector.active.is_none() && new_draw_layer(app).is_none() {
+        app.vector.draft = draft;
         return;
     }
     let class = app.vector.draw_class;

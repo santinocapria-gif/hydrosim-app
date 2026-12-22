@@ -210,8 +210,9 @@ fn parse_pairs(text: &str) -> HsResult<Vec<(f64, f64)>> {
             .collect();
         let nums: Option<Vec<f64>> = f.iter().map(|s| s.parse().ok()).collect();
         match nums.as_deref() {
-            Some([t, v]) => pts.push((*t, *v)),
-            None if header_allowed => {}
+            Some([t, v]) if t.is_finite() && v.is_finite() => pts.push((*t, *v)),
+            // Un encabezado no empieza con un número: «0;n/d» es un dato malo.
+            None if header_allowed && f[0].parse::<f64>().is_err() => {}
             _ => {
                 return bad(format!(
                     "línea {}: se esperaban dos números (tiempo en min y valor)",

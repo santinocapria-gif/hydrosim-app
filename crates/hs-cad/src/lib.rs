@@ -16,12 +16,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use acadrust::entities::EntityType;
-use acadrust::types::Vector3;
+use acadrust::types::{Transform, Vector3};
 use acadrust::{CadDocument, DwgReader, DxfReader};
 use hs_core::{HsError, HsResult};
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer, Vertex};
 use hs_vector::algo::{arc_points, bulge_points};
-use hs_vector::validate::{Issue, validate};
+use hs_vector::validate::{Issue, extent};
 
 /// Elemento leído del CAD, en unidades del dibujo.
 #[derive(Debug, Clone, PartialEq)]
@@ -194,7 +194,7 @@ fn is_degenerate(g: &Geometry) -> bool {
     {
         return true;
     }
-    validate(g).iter().any(|i| {
+    extent(g).iter().any(|i| {
         matches!(
             i,
             Issue::NonFinite | Issue::TooFewVertices { .. } | Issue::ZeroArea
@@ -361,12 +361,14 @@ fn convert(doc: &CadDocument, e: &EntityType, tol: f64, depth: usize, d: &mut Ca
             );
         }
         EntityType::Arc(a) => {
-            let mut end = a.end_angle;
-            while end <= a.start_angle {
-                end += std::f64::consts::TAU;
-            }
+            let turn = (a.end_angle - a.start_angle).rem_euclid(std::f64::consts::TAU);
+            let sweep = if turn > 0.0 {
+                turn
+            } else {
+                std::f64::consts::TAU
+            };
             let ocs_c = ocs_center(a.center);
-            let v = arc_points([0.0, 0.0], a.radius, a.start_angle, end, tol)
+            let v = arc_points([0.0, 0.0], a.radius, a.start_angle, a.start_angle + sweep, tol)
                 .iter()
                 .map(|p| ocs_to_wcs(a.normal, [ocs_c[0] + p[0], ocs_c[1] + p[1], ocs_c[2]]))
                 .collect();
@@ -380,7 +382,28 @@ fn convert(doc: &CadDocument, e: &EntityType, tol: f64, depth: usize, d: &mut Ca
                 ));
                 return skip(d, "INSERT (anidamiento excesivo)");
             }
-            let block: Vec<EntityType> = doc.entities_in_block(&ins.block_name).cloned().collect();
+            // El punto base del bloque cae en el punto de inserción; `explode`
+            // supone que es el origen.
+            let base = doc
+                .block_records
+                .get(&ins.block_name)
+                .map_or(Vector3::ZERO, |b| {
+                    match doc.get_entity(b.block_entity_handle) {
+                        Some(EntityType::Block(e)) => e.base_point,
+                        _ => b.base_point,
+                    }
+                });
+            let to_base = Transform::from_translation(base * -1.0);
+            let block: Vec<EntityType> = doc
+                .entities_in_block(&ins.block_name)
+                .cloned()
+                .map(|mut e| {
+                    if base != Vector3::ZERO {
+                        e.as_entity_mut().apply_transform(&to_base);
+                    }
+                    e
+                })
+                .collect();
             if block.is_empty() {
                 return skip(d, "INSERT (bloque vacío o inexistente)");
             }
@@ -420,13 +443,18 @@ fn entity_name(e: &EntityType) -> &'static str {
 pub fn guess_class(layer: &str) -> FeatureClass {
     let l = layer.to_lowercase();
     let has = |ks: &[&str]| ks.iter().any(|k| l.contains(k));
+    // Palabra entera: «barrio» no es un río.
+    let word = |ks: &[&str]| {
+        l.split(|c: char| !c.is_alphanumeric())
+            .any(|w| ks.contains(&w))
+    };
     if has(&["edif", "build", "constr", "casa", "vivienda", "bldg"]) {
         FeatureClass::Building
     } else if has(&["calle", "street", "calzada", "vereda", "road", "pavim"]) {
         FeatureClass::Street
-    } else if has(&[
-        "canal", "cauce", "arroyo", "rio", "río", "zanja", "cuneta", "channel",
-    ]) {
+    } else if has(&["canal", "cauce", "arroyo", "zanja", "cuneta", "channel"])
+        || word(&["rio", "río", "rios", "ríos"])
+    {
         FeatureClass::Channel
     } else if has(&[
         "cordon",

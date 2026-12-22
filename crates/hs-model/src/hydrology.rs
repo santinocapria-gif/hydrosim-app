@@ -160,8 +160,9 @@ impl Hyetograph {
         )?;
         check(
             self.edges_s.iter().all(|t| t.is_finite())
+                && self.edges_s[0] >= 0.0
                 && self.edges_s.windows(2).all(|w| w[1] > w[0]),
-            "los tiempos del hietograma deben ser crecientes",
+            "los tiempos del hietograma deben ser crecientes y no negativos",
         )?;
         check(
             self.intensity_m_s
@@ -173,9 +174,11 @@ impl Hyetograph {
 
     /// Lámina caída entre `t0` y `t1` (m), exacta.
     pub fn depth_between(&self, t0: f64, t1: f64) -> f64 {
-        self.edges_s
+        let first = self.edges_s.partition_point(|e| *e <= t0).saturating_sub(1);
+        self.edges_s[first..]
             .windows(2)
-            .zip(&self.intensity_m_s)
+            .zip(&self.intensity_m_s[first..])
+            .take_while(|(w, _)| w[0] < t1)
             .map(|(w, i)| (t1.min(w[1]) - t0.max(w[0])).max(0.0) * i)
             .sum()
     }

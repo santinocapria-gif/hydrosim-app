@@ -143,3 +143,32 @@ fn parses_idf_table_with_decimal_comma() {
     assert!(parse_idf_table("10;90\n5;120\n").is_err());
     assert!(parse_idf_table("10;90\n").is_err());
 }
+
+/// Una primera línea mal escrita no es un encabezado, y no se saltea.
+#[test]
+fn bad_first_line_is_an_error() {
+    use hs_hydrology::storm::{SeriesKind, parse_series};
+    let k = SeriesKind::IntensityMmH;
+    assert!(parse_series("min;mm/h\n0;1\n10;2\n", k).is_ok());
+    assert!(parse_series("0;1O\n10;2\n20;1\n", k).is_err());
+    assert!(parse_series("0;nan\n10;2\n20;1\n", k).is_err());
+}
+
+/// La lámina entre dos instantes es la misma busque donde busque.
+#[test]
+fn depth_between_any_two_times() {
+    use hs_model::hydrology::Hyetograph;
+    let h = Hyetograph::new(vec![10.0, 20.0, 50.0], vec![1.0, 2.0]).unwrap();
+    for (a, b, d) in [
+        (0.0, 5.0, 0.0),
+        (0.0, 12.0, 2.0),
+        (15.0, 30.0, 25.0),
+        (20.0, 50.0, 60.0),
+        (45.0, 90.0, 10.0),
+        (50.0, 90.0, 0.0),
+        (0.0, 90.0, 70.0),
+    ] {
+        assert_eq!(h.depth_between(a, b), d, "{a}–{b}");
+    }
+    assert!(Hyetograph::new(vec![-1.0, 1.0], vec![1.0]).is_err());
+}

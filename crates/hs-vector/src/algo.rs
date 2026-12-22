@@ -93,20 +93,27 @@ pub fn segments_intersect(p1: [f64; 2], p2: [f64; 2], q1: [f64; 2], q2: [f64; 2]
         || (d4 == 0.0 && on(p1, p2, q2))
 }
 
-/// Primer par de aristas no adyacentes que se cortan en un anillo cerrado,
-/// o `None` si el anillo es simple. O(n²): suficiente para edición manual.
+/// Un par de aristas no adyacentes que se cortan en un anillo cerrado, o
+/// `None` si el anillo es simple. Recorre las aristas de izquierda a derecha y
+/// compara sólo las que se superponen en X.
 pub fn ring_self_intersection(ring: &[Vertex]) -> Option<(usize, usize)> {
     let n = ring.len();
     if n < 4 {
         return None;
     }
     let p = |i: usize| [ring[i % n][0], ring[i % n][1]];
-    for i in 0..n {
-        for j in (i + 2)..n {
-            if i == 0 && j == n - 1 {
-                continue; // aristas adyacentes por el cierre
-            }
-            if segments_intersect(p(i), p(i + 1), p(j), p(j + 1)) {
+    let span = |i: usize| {
+        let (a, b) = (p(i)[0], p(i + 1)[0]);
+        (a.min(b), a.max(b))
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| span(*a).0.total_cmp(&span(*b).0));
+    for (k, &i) in order.iter().enumerate() {
+        let right = span(i).1;
+        for &j in order[k + 1..].iter().take_while(|j| span(**j).0 <= right) {
+            let (i, j) = (i.min(j), i.max(j));
+            let adjacent = j == i + 1 || (i == 0 && j == n - 1);
+            if !adjacent && segments_intersect(p(i), p(i + 1), p(j), p(j + 1)) {
                 return Some((i, j));
             }
         }
@@ -389,6 +396,17 @@ mod tests {
             [0.0, 2.0, 0.0],
         ];
         assert!(ring_self_intersection(&sq).is_none());
+        // Un anillo largo y simple, y el mismo con un vértice cruzado.
+        let mut ring: Vec<Vertex> = (0..400)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::TAU / 400.0;
+                let r = 10.0 + (k % 2) as f64;
+                [r * a.cos(), r * a.sin(), 0.0]
+            })
+            .collect();
+        assert!(ring_self_intersection(&ring).is_none());
+        ring[100] = [0.0, -20.0, 0.0];
+        assert!(ring_self_intersection(&ring).is_some());
     }
 
     #[test]
