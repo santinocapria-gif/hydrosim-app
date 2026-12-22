@@ -4,8 +4,8 @@ mod common;
 
 use common::project;
 use hs_gis::Crs;
-use hs_model::surface::SurfaceModel;
-use hs_model::vector::Geometry;
+use hs_model::surface::*;
+use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_simulation::frames::{Frames, OUTSIDE, load_scene};
 use hs_simulation::results::{Field, Run, SUMMARY_FILE, list_runs, runs_dir};
 use hs_simulation::{Job, prepare, run};
@@ -190,4 +190,196 @@ fn rebuilds_the_bed_of_older_runs() {
     for (a, b) in a.bed.data.iter().zip(&b.bed.data) {
         assert!(a == b || a.is_nan() && b.is_nan());
     }
+}
+
+/// Dominio poligonal más chico que el terreno, con caudal por un borde que no
+/// toca el límite de la malla y salida por curva nivel–caudal.
+#[test]
+fn discharge_enters_a_polygon_domain() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    let v = &mut p.vectors[0];
+    let domain = v.push(
+        FeatureClass::Boundary,
+        String::new(),
+        common::rect(10.0, 6.0, 70.0, 34.0),
+        false,
+    );
+    let mut side = |x: f64| {
+        let line = Geometry::LineString(vec![
+            [common::X0 + x, common::Y0 + 6.0, 0.0],
+            [common::X0 + x, common::Y0 + 34.0, 0.0],
+        ]);
+        v.push(FeatureClass::Boundary, String::new(), line, false)
+    };
+    let (west, east) = (side(10.0), side(70.0));
+    let layer = v.id;
+    let at = |feature| FeatureRef { layer, feature };
+    for equations in [Equations::Full, Equations::LocalInertial] {
+        let m = &mut p.surface_models[0];
+        m.equations = equations;
+        m.storm = None;
+        m.building_layers.clear();
+        m.zones.clear();
+        m.domain = Some(at(domain));
+        m.boundaries = vec![
+            BoundaryLine {
+                name: "Entrada".into(),
+                line: at(west),
+                condition: BoundaryCondition::Discharge(TimeSeries::constant(2.0)),
+            },
+            BoundaryLine {
+                name: "Salida".into(),
+                line: at(east),
+                condition: BoundaryCondition::Rating(RatingCurve {
+                    points: vec![(49.3, 0.0), (50.3, 20.0)],
+                }),
+            },
+        ];
+        let job = Job::new(d.path().into(), &p, id).unwrap();
+        let out = runs_dir(d.path()).join(format!("{equations:?}"));
+        let s = run(&job, &out, |_, _| {}, |_| {}).unwrap();
+        assert!((s.balance.inflow - 3000.0).abs() < 1e-6, "{:?}", s.balance);
+        assert!(s.balance.outflow > 2500.0, "{:?}", s.balance);
+        assert!(s.balance.relative_error.abs() < 1e-11);
+        let approximate = s.warnings.iter().any(|w| w.contains("inercial"));
+        assert_eq!(approximate, equations == Equations::LocalInertial);
+    }
+}
+
+/// Las celdas grandes no cambian el agua que hay ni el tamaño de los mapas, y
+/// las zonas de detalle quedan finas.
+#[test]
+fn larger_cells_where_detail_is_not_needed() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    p.surface_models[0].cell_size = 0.5;
+    p.surface_models[0].duration_s = 300.0;
+    let go = |p: &hs_model::Project, name: &str| {
+        let job = Job::new(d.path().into(), p, id).unwrap();
+        let out = runs_dir(d.path()).join(name);
+        let s = run(&job, &out, |_, _| {}, |_| {}).unwrap();
+        (s, Run::open(&out).unwrap())
+    };
+    let (fine, a) = go(&p, "fina");
+    p.surface_models[0].coarsening = Some(Coarsening {
+        levels: 3,
+        relief_m: 0.01,
+    });
+    let (mixed, b) = go(&p, "mixta");
+    assert!(mixed.active_cells < fine.active_cells);
+    assert_eq!(mixed.uniform_cells, Some(fine.active_cells));
+    assert_eq!((fine.domain_m2(), mixed.domain_m2()), (3100.0, 3100.0));
+    assert!((mixed.balance.rain - fine.balance.rain).abs() < 1e-9);
+    assert!(mixed.balance.relative_error.abs() < 1e-11);
+    let ratio = mixed.balance.outflow / fine.balance.outflow;
+    assert!((ratio - 1.0).abs() < 0.005, "{ratio}");
+    let (x, y) = (
+        a.load(Field::MaxDepth).unwrap(),
+        b.load(Field::MaxDepth).unwrap(),
+    );
+    assert_eq!((x.width, x.height), (y.width, y.height));
+    let mut worst = 0.0f32;
+    for (x, y) in x.data.iter().zip(&y.data) {
+        assert_eq!(x.is_nan(), y.is_nan());
+        worst = worst.max((x - y).abs());
+    }
+    assert!(worst < 0.005, "{worst} m");
+
+    // Una zona de detalle en una capa que el modelo no usa para otra cosa.
+    let mut v = VectorLayer::new(
+        "Detalle",
+        p.vectors[0].crs_label.clone(),
+        p.vectors[0].crs_wkt.clone(),
+    );
+    v.push(
+        FeatureClass::Detail,
+        String::new(),
+        common::rect(50.0, 12.0, 74.0, 34.0),
+        false,
+    );
+    p.vectors.push(v);
+    let (detailed, _) = go(&p, "detalle");
+    assert!(detailed.active_cells > mixed.active_cells);
+    assert_eq!(detailed.uniform_cells, mixed.uniform_cells);
+
+    // Si casi ninguna se agranda, la corrida puede tardar más: se avisa.
+    let slow = |w: &[String]| w.iter().any(|w| w.contains("tardar más"));
+    assert!(!slow(&mixed.warnings), "{:?}", mixed.warnings);
+    p.surface_models[0].cell_size = 4.0;
+    let (few, _) = go(&p, "pocas");
+    assert!(slow(&few.warnings), "{:?}", few.warnings);
+
+    p.surface_models[0].equations = Equations::LocalInertial;
+    assert!(p.surface_models[0].validate().is_err());
+}
+
+/// Un muro dibujado como línea retiene el agua aunque sea más angosto que la
+/// celda, también con celdas grandes alrededor.
+#[test]
+fn a_breakline_holds_water_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    p.surface_models[0].cell_size = 1.0;
+    let (layer, crs) = (p.vectors[0].id, p.vectors[0].crs_wkt.clone());
+    let line = Geometry::LineString(vec![
+        [common::X0 + 60.4, common::Y0, 0.0],
+        [common::X0 + 62.7, common::Y0 + 40.0, 0.0],
+    ]);
+    let mut v = VectorLayer::new("Muros", p.vectors[0].crs_label.clone(), crs);
+    v.push(FeatureClass::Breakline, String::new(), line, false);
+    let walls = v.id;
+    p.vectors.push(v);
+    let go = |p: &hs_model::Project, name: &str| {
+        let job = Job::new(d.path().into(), p, id).unwrap();
+        let out = runs_dir(d.path()).join(name);
+        run(&job, &out, |_, _| {}, |_| {}).unwrap()
+    };
+    let open = go(&p, "sin");
+    p.surface_models[0].crests = vec![CrestLines {
+        layer: walls,
+        height_m: Some(0.4),
+    }];
+    let held = go(&p, "con");
+    // Lo que cae al oeste del muro no sale; el muro tiene 40 cm y no rebalsa.
+    assert!(held.warnings.is_empty(), "{:?}", held.warnings);
+    assert!(held.balance.outflow < 0.35 * open.balance.outflow);
+    assert!(held.balance.relative_error.abs() < 1e-11);
+    p.surface_models[0].coarsening = Some(Coarsening {
+        levels: 1,
+        relief_m: 0.05,
+    });
+    let mixed = go(&p, "mixta");
+    assert!(mixed.active_cells < held.active_cells);
+    let ratio = mixed.balance.outflow / held.balance.outflow;
+    assert!((ratio - 1.0).abs() < 0.02, "{ratio}");
+
+    // Sin altura hace falta la cota de la línea, y esta no la tiene.
+    p.surface_models[0].crests[0].height_m = None;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let e = prepare(&job).err().unwrap().to_string();
+    assert!(e.contains("sin cota"), "{e}");
+    p.vectors[1].features[0].has_z = true;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let w = prepare(&job).unwrap().warnings;
+    assert!(
+        w.iter().any(|w| w.contains("por debajo del terreno")),
+        "{w:?}"
+    );
+    // Una capa sin líneas de quiebre no agrega nada.
+    p.surface_models[0].crests[0].layer = layer;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let w = prepare(&job).unwrap().warnings;
+    assert!(w.iter().any(|w| w.contains("no tiene líneas")), "{w:?}");
+}
+
+#[test]
+fn warns_when_a_street_is_only_a_few_cells_wide() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    p.surface_models[0].cell_size = 4.0;
+    let job = Job::new(d.path().into(), &p, id).unwrap();
+    let w = prepare(&job).unwrap().warnings;
+    // 80 × 10 m: el doble del área sobre el perímetro.
+    assert!(w.iter().any(|w| w.contains("mide 8.9 m")), "{w:?}");
 }

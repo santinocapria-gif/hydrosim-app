@@ -4,7 +4,7 @@ use hs_core::{HsError, HsResult};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Versión de esquema que escribe esta compilación.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Migraciones: índice i lleva de la versión i a la i+1.
 const MIGRATIONS: &[&str] = &[
@@ -88,6 +88,10 @@ const MIGRATIONS: &[&str] = &[
         json TEXT NOT NULL
     );
     "#,
+    // 6 -> 7 (Fases 8 y 9): los documentos JSON pueden traer campos y clases que
+    // las versiones anteriores no entienden. Los escenarios sueltos no se usaban:
+    // cada modelo 2D es uno.
+    "DROP TABLE scenario;",
 ];
 
 pub(crate) fn current_version(conn: &Connection) -> HsResult<i64> {

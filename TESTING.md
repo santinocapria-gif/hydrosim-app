@@ -12,7 +12,7 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 | Área | Tests | Qué garantizan |
 |---|---|---|
 | `hs-core::mass` | suma compensada, balance cerrado, detección de creación de masa, rechazo de volúmenes negativos | El libro de balance no introduce error propio |
-| `hs-model` | validación de nombre y escenarios | No se guardan modelos inválidos |
+| `hs-model` | validación de nombre, referencias y uso de cada elemento | No se guardan modelos inválidos |
 | `hs-project::schema` | migraciones idempotentes, rechazo de esquema futuro | Compatibilidad hacia adelante segura |
 | `hs-project` (integración) | guardar→abrir idéntico (incl. UTF-8), cierre inesperado + recuperación, rotación de backups, duplicado, archivo corrupto, carpeta no vacía | No perder proyectos |
 | `swmm-sys` | enlace y versión 5.2.x | El motor compila y enlaza |
@@ -39,16 +39,16 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 El contraste con SWMM valida la infiltración, no la lluvia neta como predicción de caudal: no hay tránsito.
 
 ## Cobertura agregada en Fase 4
-Casos con solución exacta (`crates/hs-surface/tests/analytic.rs`; L1 relativo salvo indicación, valores medidos):
+Casos con solución exacta (ahora en `crates/hs-validation`; L1 relativo salvo indicación, valores medidos):
 
 | Caso | Mallas | Error | Qué ejercita |
 |---|---|---|---|
 | Lago en reposo, lecho irregular con isla y obstáculos | 40×30 | velocidad < 1e-10 m/s | equilibrio, 1.º y 2.º orden |
 | Ritter (rotura sobre seco) | 200 / 400 / 800 | 2,5 / 1,3 / 0,65 mm medio sobre 1 m | frente seco |
 | Stoker (rotura sobre mojado) | 200 / 400 / 800 | 2,8 / 1,4 / 0,68 mm medio sobre 1 m | salto |
-| Thacker (plano que rota, un período) | 50² / 100² / 200² | 4,9 / 1,7 / 0,6 % | seco/mojado 2D |
+| Thacker (plano que rota, un período) | 50² / 100² / 200² | 4,9 / 1,3 / 0,5 % | seco/mojado 2D |
 | MacDonald subcrítico | 50 / 100 / 200 | 0,11 / 0,04 / 0,015 % | fricción, caudal y nivel impuestos |
-| MacDonald supercrítico | 50 / 100 / 200 | 0,11 / 0,07 / 0,06 % | fricción, descarga libre |
+| MacDonald supercrítico | 50 / 100 / 200 | 0,08 / 0,06 / 0,07 % | fricción, descarga libre |
 | Lámina delgada en ladera | 60 | < 0,5 % del tirante normal | escalones mayores que el tirante |
 | Onda cinemática (lluvia sobre plano) | 50 | −2,7 / −1,5 / −1,0 % de caudal a 0,4 / 0,6 / 0,8 tc; < 0,2 % en equilibrio | lluvia y salida |
 
@@ -82,10 +82,6 @@ El segundo y el tercero son llenados bruscos de conductos secos, el caso más ex
 | `hs-simulation` | integral de las tablas = volúmenes del resumen, red desconectada = sin red, red en otro CRS y con caudal propio, corridas de la Fase 4 legibles | Lo guardado es lo calculado |
 | `hs-project` | migración a v6, red ida y vuelta exacta | No se pierden datos |
 
-**Pendiente para declarar validado el acoplamiento**: EA test 8A y comparación con otro motor.
-
-**Pendiente para declarar validado el solver**: EA 2D benchmarks 1–8 (sus datos no están en el repositorio) y comparación con otro motor (Fase 7).
-
 Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).
 
 ## Cobertura agregada en Fase 6
@@ -103,7 +99,45 @@ Los tests de render se omiten si no hay adaptador gráfico (aviso en la salida).
 
 Prueba manual con 960 000 celdas y 61 instantes: se reproduce entera sin saltear instantes, a 2 cuadros/s dibujando por software en 4 núcleos. **Falta medirlo en una placa de video**: es el criterio de salida de la fase.
 
+## Cobertura agregada en Fase 7
+`docs/VALIDATION_REPORT.md` tiene los casos, los criterios y los resultados.
+
+```bash
+cargo run --release -p hs-validation -- --list                 # casos
+cargo run --release -p hs-validation -- ritter ea1             # algunos
+cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.md  # todos
+```
+
+- `cargo test` corre los casos cortos (`crates/hs-validation/tests/battery.rs`): un cambio que empeore el solver rompe la suite.
+- Correr todos los casos y actualizar el informe cuando cambie el solver, el acoplamiento o la malla.
+- Tests nuevos en `hs-surface`: entrada de agua junto a celdas fuera del dominio (cuatro lados, caudal y nivel), nivel impuesto en una esquina, llenado brusco.
+
+## Cobertura agregada en Fase 8
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-post` | perfil y caudal contra cuentas a mano, línea que sale de la malla o cruza un edificio, comparación con mallas iguales y distintas, límites de cada clase de peligrosidad, CSV con coma decimal | Lo informado sale de los archivos de la corrida |
+| `hs-report` | dos informes iguales byte a byte, textos con caracteres especiales, MP4 (si hay ffmpeg) y PNG, cancelación sin restos | El informe es reproducible |
+| `hs-project` | leer un proyecto abierto no toca su bloqueo ni su recuperación | La CLI no hace perder datos |
+| `apps/cli` | recorrido completo: correr, listar, informe, CSV, comparación | |
+
+## Cobertura agregada en Fase 9
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-gpu` | mismo caso que en la CPU, volumen exacto, bordes, red, máximos | La placa de video calcula lo mismo |
+| Bloques (`hs-mesh`, `hs-surface`) | tamaños contiguos a lo sumo al doble, zonas que quedan finas, bloques iguales = malla uniforme, lago en reposo, flujo uniforme, volumen, refinar parte del dominio | Los cambios de tamaño no agregan agua ni la mueven |
+| `hs-render` terreno | los niveles vecinos coinciden en su borde, sin grietas en 16 vistas, una torre de una celda se ve de cerca, vacíos sin dato | De lejos se simplifica, de cerca no |
+| `apps/cli/tests/workspace.rs` | licencias de todo lo enlazado en Windows; el cálculo no depende de la visualización ni al revés | Reglas de `LICENSE_AUDIT` y `ARCHITECTURE` |
+
+| `hs-surface` escalones | energía conservada al subir, reposo exacto, cordones y muros contra la corriente crítica (caso `cordon`), nivel impuesto que sube de golpe | El agua que pasa por encima de un cordón es la debida |
+| `hs-mesh` cordones | sólo levantan, fuera de la malla no cambian nada, aviso de calles angostas | |
+| `hs-terrain` D∞ | plano inclinado en cualquier ángulo, conservación del área | |
+| `hs-project` | migración a v7, recuperación desde una versión anterior, dos ventanas, duplicado con terrenos | No se pierden datos |
+| `apps/desktop` edición | escribir es un solo paso de deshacer y agregar es otro; nombres libres; nombre de carpeta válido | |
+| `hs-validation` | un valor inválido o agua perdida hacen fallar el caso | La batería no esconde errores |
+
+Los tests de placa de video usan el emulador si no hay otra, y se omiten si no hay ninguno.
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
-- Solvers: no se declaran validados sin los casos de referencia del roadmap (lago en reposo, Ritter/Stoker, Thacker, MacDonald, EA 2D benchmarks 1–8, 8A para 1D/2D).
-- Tolerancias de balance: ver `docs/DEVELOPMENT_ROADMAP.md`.
+- Solvers: no se declara validada una capacidad que no tenga un caso en `docs/VALIDATION_REPORT.md`.
+- Tolerancias de balance: ver `docs/VALIDATION_REPORT.md`.

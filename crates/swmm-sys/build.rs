@@ -8,7 +8,9 @@
 use std::path::PathBuf;
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/swmm-5.2.4");
+    // Al correr y no al compilar: el repositorio puede haberse movido.
+    let here = std::env::var_os("CARGO_MANIFEST_DIR").expect("lo define cargo");
+    let root = PathBuf::from(here).join("../../third_party/swmm-5.2.4");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .expect("third_party/swmm-5.2.4 no encontrado")
         .filter_map(|e| e.ok().map(|e| e.path()))

@@ -1,0 +1,25 @@
+[package]
+name = "hs-gpu"
+description = "Solver 2D en la placa de video (wgpu, f32), con el agua en unidades enteras."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-mesh.workspace = true
+hs-model.workspace = true
+hs-surface.workspace = true
+# La misma versión que hs-render.
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hs-hydrology.workspace = true
+
+[lints]
+workspace = true

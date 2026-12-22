@@ -42,29 +42,10 @@ impl ProjectInfo {
     }
 }
 
-/// Escenario: variante del modelo que se puede simular y comparar.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Scenario {
-    pub id: Uuid,
-    pub name: String,
-    pub description: String,
-}
-
-impl Scenario {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            name: name.into(),
-            description: String::new(),
-        }
-    }
-}
-
 /// Proyecto completo en memoria.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub info: ProjectInfo,
-    pub scenarios: Vec<Scenario>,
     /// Capas de terreno (Fase 2). Ver [`terrain`].
     #[serde(default)]
     pub terrains: Vec<terrain::TerrainLayer>,
@@ -80,7 +61,8 @@ pub struct Project {
     /// Subcuencas (Fase 3).
     #[serde(default)]
     pub subcatchments: Vec<hydrology::Subcatchment>,
-    /// Modelos de superficie 2D (Fase 4). Ver [`surface`].
+    /// Modelos de superficie 2D (Fase 4). Cada uno es un escenario: se corre y
+    /// se compara con otro. Ver [`surface`].
     #[serde(default)]
     pub surface_models: Vec<surface::SurfaceModel>,
     /// Redes de drenaje (Fase 5). Ver [`network`].
@@ -89,11 +71,9 @@ pub struct Project {
 }
 
 impl Project {
-    /// Proyecto nuevo con un escenario "Base".
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             info: ProjectInfo::new(name),
-            scenarios: vec![Scenario::new("Base")],
             terrains: Vec::new(),
             vectors: Vec::new(),
             materials: Vec::new(),
@@ -110,23 +90,6 @@ impl Project {
             return Err(HsError::InvalidInput(
                 "el nombre del proyecto está vacío".into(),
             ));
-        }
-        if self.scenarios.is_empty() {
-            return Err(HsError::InvalidInput(
-                "el proyecto debe tener al menos un escenario".into(),
-            ));
-        }
-        let mut names = std::collections::HashSet::new();
-        for s in &self.scenarios {
-            if s.name.trim().is_empty() {
-                return Err(HsError::InvalidInput("escenario sin nombre".into()));
-            }
-            if !names.insert(s.name.trim().to_lowercase()) {
-                return Err(HsError::InvalidInput(format!(
-                    "escenario duplicado: {}",
-                    s.name
-                )));
-            }
         }
         let mut ids = std::collections::HashSet::new();
         for t in &self.terrains {
@@ -164,6 +127,39 @@ impl Project {
             }
         }
         self.validate_hydrology()
+    }
+
+    /// Qué usa un terreno, capa, material, tormenta o red: hay que cambiarlo antes
+    /// de quitar ese elemento.
+    pub fn users(&self, id: Uuid) -> Vec<String> {
+        let terrains = self
+            .terrains
+            .iter()
+            .filter(|t| t.derived_from == Some(id))
+            .map(|t| format!("terreno '{}'", t.name));
+        let subcatchments = self
+            .subcatchments
+            .iter()
+            .filter(|s| s.cover.iter().any(|c| c.material == id))
+            .map(|s| format!("subcuenca '{}'", s.name));
+        let models = self
+            .surface_models
+            .iter()
+            .filter(|m| {
+                [
+                    Some(m.terrain),
+                    Some(m.default_material),
+                    m.storm,
+                    m.network,
+                ]
+                .into_iter()
+                .flatten()
+                .chain(m.layers())
+                .chain(m.zones.iter().map(|z| z.material))
+                .any(|k| k == id)
+            })
+            .map(|m| format!("modelo 2D '{}'", m.name));
+        terrains.chain(subcatchments).chain(models).collect()
     }
 
     fn validate_hydrology(&self) -> HsResult<()> {
@@ -241,20 +237,69 @@ impl Project {
     }
 }
 
+/// Mayor número usado en nombres como "Red 3", con `prefix` = "Red ". Cero si no
+/// hay ninguno.
+pub fn last_number<'a>(prefix: &str, names: impl IntoIterator<Item = &'a String>) -> usize {
+    names
+        .into_iter()
+        .filter_map(|n| n.strip_prefix(prefix)?.parse().ok())
+        .max()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn new_project_is_valid() {
-        Project::new("Barrio Norte").validate().unwrap();
+    fn new_names_do_not_repeat_existing_ones() {
+        let names = ["Red 1", "Red 4", "Red vieja", "Dibujo 9"].map(String::from);
+        assert_eq!(last_number("Red ", &names), 4);
+        assert_eq!(last_number("S", &names), 0);
     }
 
     #[test]
-    fn rejects_duplicate_scenarios() {
+    fn users_finds_every_reference() {
+        let ids: Vec<Uuid> = (0..9).map(|_| Uuid::new_v4()).collect();
+        let feature = |layer| surface::FeatureRef { layer, feature: 1 };
         let mut p = Project::new("P");
-        p.scenarios.push(Scenario::new("base"));
-        assert!(p.validate().is_err());
+        p.surface_models.push(surface::SurfaceModel {
+            id: Uuid::new_v4(),
+            name: "M".into(),
+            terrain: ids[0],
+            cell_size: 1.0,
+            domain: Some(feature(ids[1])),
+            building_layers: vec![ids[2]],
+            default_material: ids[3],
+            zones: vec![surface::MaterialZone {
+                layer: ids[4],
+                class: vector::FeatureClass::Street,
+                material: ids[5],
+            }],
+            boundaries: vec![surface::BoundaryLine {
+                name: "B".into(),
+                line: feature(ids[6]),
+                condition: surface::BoundaryCondition::FreeFall,
+            }],
+            perimeter: None,
+            storm: Some(ids[7]),
+            duration_s: 1.0,
+            output_every_s: 1.0,
+            network: Some(ids[8]),
+            network_step_s: None,
+            equations: surface::Equations::Full,
+            coarsening: None,
+            crests: vec![],
+        });
+        for id in ids {
+            assert_eq!(p.users(id), ["modelo 2D 'M'"]);
+        }
+        assert!(p.users(Uuid::new_v4()).is_empty());
+    }
+
+    #[test]
+    fn new_project_is_valid() {
+        Project::new("Barrio Norte").validate().unwrap();
     }
 
     #[test]

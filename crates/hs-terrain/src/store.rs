@@ -22,26 +22,38 @@ fn rel(p: &Path, root: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Copia el archivo de origen y sus archivos auxiliares (mismo nombre base:
-/// .tfw, .prj, .aux.xml, .ovr…) a `dest_dir`, y los marca de sólo lectura.
+/// Archivos que acompañan a un raster con su mismo nombre base.
+const SIDECARS: [&str; 12] = [
+    "tfw", "tifw", "tiffw", "wld", "blw", "prj", "qpj", "xml", "ovr", "msk", "hdr", "stx",
+];
+
+/// Copia el archivo de origen y sus archivos auxiliares a `dest_dir`, y los
+/// marca de sólo lectura.
 fn copy_source(src: &Path, dest_dir: &Path) -> HsResult<PathBuf> {
     std::fs::create_dir_all(dest_dir)?;
     let stem = src
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let parent = src.parent().unwrap_or(Path::new("."));
-    let main_dest = dest_dir.join(
-        src.file_name()
-            .ok_or_else(|| HsError::InvalidInput("ruta sin nombre".into()))?,
-    );
+    // Un nombre suelto tiene como carpeta la cadena vacía.
+    let parent = src
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let main = src
+        .file_name()
+        .ok_or_else(|| HsError::InvalidInput("ruta sin nombre".into()))?;
+    let main_dest = dest_dir.join(main);
     for entry in std::fs::read_dir(parent)? {
         let p = entry?.path();
         let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_string()) else {
             continue;
         };
-        let is_main = p == src;
-        let is_sidecar = name.starts_with(&format!("{stem}.")) && p.is_file();
+        let is_main = p.file_name() == Some(main);
+        let is_sidecar = name.starts_with(&format!("{stem}."))
+            && p.extension()
+                .is_some_and(|e| SIDECARS.iter().any(|s| e.eq_ignore_ascii_case(s)))
+            && p.is_file();
         if is_main || is_sidecar {
             let d = dest_dir.join(&name);
             std::fs::copy(&p, &d)?;
@@ -248,7 +260,7 @@ pub fn derive_from_points(
     max_edge: Option<f64>,
 ) -> HsResult<(TerrainLayer, Raster)> {
     let pts = crate::points::read_points(src)?;
-    let r = crate::tin::rasterize(&pts, crs, cell_size, max_edge)?;
+    let (r, repeated) = crate::tin::rasterize(&pts, crs, cell_size, max_edge)?;
     let id = Uuid::new_v4();
     let copy = copy_source(
         src,
@@ -261,6 +273,11 @@ pub fn derive_from_points(
     };
     let mut warnings: Vec<String> = r.diagnose(true).iter().map(|w| w.to_string()).collect();
     warnings.insert(0, "Superficie interpolada linealmente (TIN) a partir de puntos: no es un relevamiento continuo.".into());
+    if repeated > 0 {
+        warnings.push(format!(
+            "{repeated} puntos repiten las coordenadas de otro: se usó la última cota."
+        ));
+    }
     let layer = layer_from_raster(
         root,
         NewLayer {

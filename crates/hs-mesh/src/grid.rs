@@ -1,5 +1,6 @@
 //! Malla de cálculo. Fila 0 al norte; `x` crece al este e `y` al norte.
 
+use crate::blocks::{BLOCK, Blocks};
 use hs_core::{HsError, HsResult};
 
 /// Lado de una celda.
@@ -13,6 +14,15 @@ pub enum Side {
 
 impl Side {
     pub const ALL: [Self; 4] = [Self::West, Self::East, Self::North, Self::South];
+
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::West => Self::East,
+            Self::East => Self::West,
+            Self::North => Self::South,
+            Self::South => Self::North,
+        }
+    }
 
     /// Desplazamiento (columna, fila) hacia la celda vecina.
     pub fn offset(self) -> (i64, i64) {
@@ -35,11 +45,15 @@ pub struct BoundaryFace {
     pub boundary: u16,
 }
 
+/// Celdas cuadradas. Los arreglos van por celda: si la malla es uniforme, por
+/// filas; si tiene bloques, en el orden de [`Blocks`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grid {
+    /// Columnas de la malla más fina.
     pub nx: usize,
+    /// Filas de la malla más fina.
     pub ny: usize,
-    /// Tamaño de celda (m).
+    /// Tamaño de las celdas más finas (m).
     pub dx: f64,
     /// Esquina noroeste en coordenadas del CRS.
     pub origin: [f64; 2],
@@ -54,6 +68,8 @@ pub struct Grid {
     /// Área que capta lluvia relativa a la de la celda (>1 si recibe techos).
     pub rain_factor: Vec<f64>,
     pub faces: Vec<BoundaryFace>,
+    /// `None`: todas las celdas miden lo mismo.
+    pub blocks: Option<Blocks>,
 }
 
 impl Grid {
@@ -77,6 +93,7 @@ impl Grid {
             material: vec![0; n],
             rain_factor: vec![1.0; n],
             faces: Vec::new(),
+            blocks: None,
         };
         for c in 0..n {
             let [x, y] = g.center(c);
@@ -85,24 +102,94 @@ impl Grid {
         g
     }
 
+    /// Cantidad de celdas, activas o no.
     pub fn len(&self) -> usize {
-        self.nx * self.ny
+        self.z.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.z.is_empty()
     }
 
-    pub fn cell_area(&self) -> f64 {
+    /// Columna y fila de la primera celda fina que cubre `c`, y cuántas por
+    /// lado.
+    pub(crate) fn place(&self, c: usize) -> (usize, usize, usize) {
+        match &self.blocks {
+            None => (c % self.nx, c / self.nx, 1),
+            Some(b) => b.place(c),
+        }
+    }
+
+    /// Lado de la celda (m).
+    pub fn size(&self, c: usize) -> f64 {
+        self.dx * self.place(c).2 as f64
+    }
+
+    /// Área de la celda (m²).
+    pub fn area(&self, c: usize) -> f64 {
+        self.size(c) * self.size(c)
+    }
+
+    /// Área de las celdas más finas (m²).
+    pub fn fine_area(&self) -> f64 {
         self.dx * self.dx
+    }
+
+    /// Celdas seguidas que miden lo mismo: una fila, o un bloque.
+    pub fn row(&self) -> usize {
+        if self.blocks.is_some() {
+            BLOCK
+        } else {
+            self.nx
+        }
+    }
+
+    /// Lado de las celdas de la fila `j` de [`Grid::row`], en celdas finas.
+    pub fn row_size(&self, j: usize) -> f64 {
+        self.blocks
+            .as_ref()
+            .map_or(1.0, |b| f64::from(1u8 << b.level(j)))
     }
 
     /// Centro de la celda en coordenadas del CRS.
     pub fn center(&self, c: usize) -> [f64; 2] {
+        let (x, y, size) = self.place(c);
+        let half = 0.5 * size as f64;
         [
-            self.origin[0] + ((c % self.nx) as f64 + 0.5) * self.dx,
-            self.origin[1] - ((c / self.nx) as f64 + 0.5) * self.dx,
+            self.origin[0] + (x as f64 + half) * self.dx,
+            self.origin[1] - (y as f64 + half) * self.dx,
         ]
+    }
+
+    /// Celda, activa o no, que cubre la columna y fila de la malla más fina.
+    pub fn cell_at(&self, x: i64, y: i64) -> Option<usize> {
+        if x < 0 || y < 0 || x >= self.nx as i64 || y >= self.ny as i64 {
+            return None;
+        }
+        let (x, y) = (x as usize, y as usize);
+        match &self.blocks {
+            None => Some(y * self.nx + x),
+            Some(b) => b.at(x, y),
+        }
+    }
+
+    /// Valores por celda como imagen de `nx`×`ny` a la resolución más fina;
+    /// NaN donde no hay celda activa.
+    pub fn raster(&self, v: impl Fn(usize) -> f32) -> Vec<f32> {
+        if self.blocks.is_none() {
+            return (0..self.len())
+                .map(|c| if self.active[c] { v(c) } else { f32::NAN })
+                .collect();
+        }
+        let mut out = vec![f32::NAN; self.nx * self.ny];
+        for c in (0..self.len()).filter(|c| self.active[*c]) {
+            let (x, y, size) = self.place(c);
+            let value = v(c);
+            for j in y..y + size {
+                out[j * self.nx + x..j * self.nx + x + size].fill(value);
+            }
+        }
+        out
     }
 
     /// Celda activa que contiene el punto o, si no la hay, la más cercana a
@@ -115,11 +202,7 @@ impl Grid {
         }
         let r = reach.ceil() as i64 + 1;
         let (i, j) = (x.floor() as i64, y.floor() as i64);
-        let inside = |i: i64, j: i64| {
-            let ok = i >= 0 && j >= 0 && i < self.nx as i64 && j < self.ny as i64;
-            let c = (j.max(0) as usize) * self.nx + i.max(0) as usize;
-            (ok && self.active[c]).then_some(c)
-        };
+        let inside = |i: i64, j: i64| self.cell_at(i, j).filter(|c| self.active[*c]);
         inside(i, j).or_else(|| {
             (j.saturating_sub(r)..=j.saturating_add(r))
                 .flat_map(|b| (i.saturating_sub(r)..=i.saturating_add(r)).map(move |a| (a, b)))
@@ -132,27 +215,22 @@ impl Grid {
         })
     }
 
-    /// Celda vecina activa.
+    /// Celda vecina activa en una malla uniforme. Con bloques puede haber dos:
+    /// ver [`Grid::beside`].
     pub fn neighbor(&self, c: usize, side: Side) -> Option<usize> {
-        let (dx, dy) = side.offset();
-        let (x, y) = ((c % self.nx) as i64 + dx, (c / self.nx) as i64 + dy);
-        if x < 0 || y < 0 || x >= self.nx as i64 || y >= self.ny as i64 {
-            return None;
-        }
-        let k = y as usize * self.nx + x as usize;
-        self.active[k].then_some(k)
+        self.beside(c, side)[0]
     }
 
     /// Asigna `boundary` a todas las caras de borde del lado indicado de la
     /// malla rectangular.
     pub fn set_side(&mut self, side: Side, boundary: u16) {
         for c in 0..self.len() {
-            let (x, y) = (c % self.nx, c / self.nx);
+            let (x, y, size) = self.place(c);
             let on = match side {
                 Side::West => x == 0,
-                Side::East => x == self.nx - 1,
+                Side::East => x + size == self.nx,
                 Side::North => y == 0,
-                Side::South => y == self.ny - 1,
+                Side::South => y + size == self.ny,
             };
             if on && self.active[c] {
                 self.faces.push(BoundaryFace {
@@ -186,6 +264,10 @@ impl Grid {
         ]
         .iter()
         .any(|l| *l != n)
+            || match &self.blocks {
+                None => n != self.nx * self.ny,
+                Some(b) => !b.valid(self.nx, self.ny, n),
+            }
         {
             return bad("arreglos de distinto tamaño");
         }

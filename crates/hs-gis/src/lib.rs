@@ -10,7 +10,8 @@ pub mod reproject;
 
 pub use crs::{ARGENTINA_CRS, Crs, CrsKind};
 pub use raster::{
-    GeoTransform, Raster, RasterWarning, probe_raster, read_raster, read_value, write_geotiff,
+    GeoTransform, Raster, RasterWarning, hillshade, probe_raster, read_raster, read_value,
+    write_geotiff,
 };
 pub use reproject::reproject;
 

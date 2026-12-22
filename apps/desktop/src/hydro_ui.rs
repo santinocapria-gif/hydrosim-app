@@ -17,6 +17,7 @@ use hs_hydrology::storm::{
 use hs_model::hydrology::{
     Cover, Hyetograph, InfiltrationModel, MM, MM_H, Material, Storm, Subcatchment,
 };
+use hs_model::last_number;
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_terrain::hydro::{Basins, FlowAnalysis, Polygon, analyze, basin_polygons};
 use std::sync::Arc;
@@ -156,6 +157,7 @@ pub(crate) struct HydroUi {
     min_area_ha: f64,
     show_depressions: bool,
     show_streams: bool,
+    show_spread: bool,
     show_basins: bool,
     /// Textura y el umbral de cauce con que se generó.
     tex: Option<(TextureHandle, f64)>,
@@ -177,6 +179,7 @@ impl Default for HydroUi {
             min_area_ha: 1.0,
             show_depressions: true,
             show_streams: true,
+            show_spread: false,
             show_basins: true,
             tex: None,
             dt_s: 60.0,
@@ -228,6 +231,14 @@ pub(crate) fn poll(app: &mut AppState) {
             }
             Job::Failed(e) => app.push_log(Level::Error, format!("Análisis del terreno: {e}")),
         }
+    }
+}
+
+/// El terreno se quitó del proyecto: su análisis también.
+pub(crate) fn forget_terrain(app: &mut AppState, id: Uuid) {
+    let h = &mut app.hydro;
+    if h.analysis.as_ref().is_some_and(|a| a.terrain == id) {
+        (h.analysis, h.basins, h.tex) = (None, None, None);
     }
 }
 
@@ -321,33 +332,21 @@ fn materials(app: &mut AppState, ui: &mut egui::Ui) {
             ui.selectable_value(sel, i, &m.name);
         }
         if ui.button("+ Agregar material").clicked() {
-            let n = o.project.materials.len() + 1;
+            let n = last_number("Material ", o.project.materials.iter().map(|m| &m.name));
             o.project.materials.push(Material {
                 id: Uuid::new_v4(),
-                name: format!("Material {n}"),
+                name: format!("Material {}", n + 1),
                 manning_n: 0.0,
                 depression_m: 0.0,
                 infiltration: InfiltrationModel::Impervious,
                 source: String::new(),
             });
-            *sel = n - 1;
+            *sel = o.project.materials.len() - 1;
             changed = true;
         }
     });
     *sel = (*sel).min(o.project.materials.len().saturating_sub(1));
-    let users: Vec<String> = o
-        .project
-        .materials
-        .get(*sel)
-        .map(|m| {
-            o.project
-                .subcatchments
-                .iter()
-                .filter(|s| s.cover.iter().any(|c| c.material == m.id))
-                .map(|s| s.name.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let users = (o.project.materials.get(*sel)).map_or(Vec::new(), |m| o.project.users(m.id));
     let Some(m) = o.project.materials.get_mut(*sel) else {
         ui.label(muted(
             "Sin materiales. Cada uno reúne rugosidad, almacenamiento e infiltración.",
@@ -553,11 +552,15 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
     });
     *sel = (*sel).min(o.project.storms.len().saturating_sub(1));
     let mut remove = false;
+    let users = (o.project.storms.get(*sel)).map_or(Vec::new(), |s| o.project.users(s.id));
     if let Some(s) = o.project.storms.get_mut(*sel) {
         ui.horizontal(|ui| {
             ui.label("Nombre");
             changed |= ui.text_edit_singleline(&mut s.name).changed();
-            remove = ui.button("Eliminar tormenta").clicked();
+            remove = ui
+                .add_enabled(users.is_empty(), egui::Button::new("Eliminar tormenta"))
+                .on_disabled_hover_text(format!("En uso por: {}", users.join(", ")))
+                .clicked();
         });
         let h = &s.hyetograph;
         ui.label(format!(
@@ -581,9 +584,9 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
     ui.label(RichText::new("Nueva tormenta").strong());
     let made = storm_form(&mut app.hydro.form, ui);
     if let Some((hyetograph, description)) = made {
-        let n = o.project.storms.len();
+        let last = last_number("Tormenta ", o.project.storms.iter().map(|s| &s.name));
         let name = match app.hydro.form.name.trim() {
-            "" => format!("Tormenta {}", n + 1),
+            "" => format!("Tormenta {}", last + 1),
             s => s.to_string(),
         };
         o.project.storms.push(Storm {
@@ -592,7 +595,7 @@ fn storms(app: &mut AppState, ui: &mut egui::Ui) {
             hyetograph,
             description,
         });
-        app.hydro.storm = n;
+        app.hydro.storm = o.project.storms.len() - 1;
         app.hydro.form.name.clear();
         changed = true;
     }
@@ -779,7 +782,7 @@ fn build_storm(f: &StormForm) -> Result<Option<(Hyetograph, String)>, String> {
             else {
                 return Ok(None);
             };
-            let t = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+            let t = hs_simulation::inp::read_text(&p).map_err(|e| e.to_string())?;
             (
                 parse_series(&t, f.kind).map_err(|e| e.to_string())?,
                 format!("Archivo {}, {}", p.display(), kind_label(f.kind)),
@@ -1001,7 +1004,7 @@ fn subcatchments(app: &mut AppState, ui: &mut egui::Ui) {
     let Some(o) = app.open.as_mut() else { return };
     let ms = &o.project.materials;
     let mut changed = !add.is_empty();
-    let base = o.project.subcatchments.len();
+    let base = last_number("S", o.project.subcatchments.iter().map(|s| &s.name));
     for (k, mut s) in add.into_iter().enumerate() {
         s.name = format!("S{}", base + k + 1);
         o.project.subcatchments.push(s);
@@ -1139,6 +1142,12 @@ fn terrain(app: &mut AppState, ui: &mut egui::Ui) {
     redraw |= ui
         .checkbox(&mut h.show_streams, "Líneas de drenaje (D8)")
         .changed();
+    redraw |= ui
+        .checkbox(
+            &mut h.show_spread,
+            "Área que aporta a cada celda (D∞, escala logarítmica)",
+        )
+        .changed();
     ui.checkbox(&mut h.show_basins, "Límites de cuenca");
     ui.horizontal(|ui| {
         ui.label("Área mínima de aporte");
@@ -1261,7 +1270,7 @@ fn create_subcatchments(app: &mut AppState, material: Uuid) {
         crs.label(),
         crs.wkt.clone(),
     );
-    let base = o.project.subcatchments.len();
+    let base = last_number("S", o.project.subcatchments.iter().map(|s| &s.name));
     let mut subs = Vec::new();
     for (k, (basin, parts)) in b.basins.basins.iter().zip(&b.polygons).enumerate() {
         let name = format!("S{}", base + k + 1);
@@ -1314,9 +1323,13 @@ pub(crate) fn paint_overlay(
         return;
     };
     let mut shown = false;
-    if h.show_depressions || h.show_streams {
+    if h.show_depressions || h.show_streams || h.show_spread {
         if h.tex.as_ref().is_none_or(|t| t.1 != h.min_area_ha) {
-            let img = overlay_image(a, h.show_depressions, h.show_streams, h.min_area_ha * 1e4);
+            let img = overlay_image(
+                a,
+                [h.show_depressions, h.show_streams, h.show_spread],
+                h.min_area_ha * 1e4,
+            );
             h.tex = Some((
                 ctx.load_texture("hydro_overlay", img, TextureOptions::NEAREST),
                 h.min_area_ha,
@@ -1374,7 +1387,11 @@ pub(crate) fn paint_overlay(
     }
 }
 
-fn overlay_image(a: &Analysis, depressions: bool, streams: bool, min_area_m2: f64) -> ColorImage {
+fn overlay_image(
+    a: &Analysis,
+    [depressions, streams, spread]: [bool; 3],
+    min_area_m2: f64,
+) -> ColorImage {
     let (r, f) = (&a.raster, &a.flow);
     let step = r.width.max(r.height).div_ceil(MAX_TEX).max(1);
     let (w, h) = (r.width.div_ceil(step), r.height.div_ceil(step));
@@ -1388,6 +1405,7 @@ fn overlay_image(a: &Analysis, depressions: bool, streams: bool, min_area_m2: f6
     // Máximo por bloque: al submuestrear no se cortan los cauces.
     let mut depth = vec![0f32; w * h];
     let mut acc = vec![0u32; w * h];
+    let mut area = vec![0f32; w * h];
     for (c, z) in r.data.iter().enumerate() {
         if z.is_nan() {
             continue;
@@ -1395,16 +1413,22 @@ fn overlay_image(a: &Analysis, depressions: bool, streams: bool, min_area_m2: f6
         let k = (c / r.width / step) * w + (c % r.width) / step;
         depth[k] = depth[k].max(f.filled[c] - z);
         acc[k] = acc[k].max(f.accumulation[c]);
+        area[k] = area[k].max(f.spread[c]);
     }
+    let most = area.iter().fold(2f32, |a, b| a.max(*b)).ln();
     let pixels = depth
         .iter()
         .zip(&acc)
-        .map(|(d, n)| {
+        .zip(&area)
+        .map(|((d, n), a)| {
             if streams && *n as f64 >= min_cells {
                 Color32::from_rgb(40, 200, 235)
             } else if depressions && *d > 0.0 {
                 let t = (*d as f64 / deepest).sqrt();
                 Color32::from_rgba_unmultiplied(20, 50, 160, (70.0 + 170.0 * t) as u8)
+            } else if spread && *a > 0.0 {
+                let t = a.ln() / most;
+                Color32::from_rgba_unmultiplied(40, 160, 215, (230.0 * t) as u8)
             } else {
                 Color32::TRANSPARENT
             }

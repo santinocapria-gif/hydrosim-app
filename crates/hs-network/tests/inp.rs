@@ -459,7 +459,7 @@ J2 9 0 0 1 0
 [OUTFALLS]
 O 8 TIDAL Marea NO
 [CONDUITS]
-C1 \"Boca 1\" J2 40 0.013 10.2 * 0 0
+C1 \"Boca 1\" J2 40 0.013 10.2 * 0 0.3
 C2 O J2 50 0.015 8 9 0 0
 C3 J2 \"Boca 1\" 50 0.015 * * 0 0
 [XSECTIONS]
@@ -480,6 +480,8 @@ S1 P J2 1 50 100 1 0
     // (10 · 2 + 5) L/s a los 30 min; (20 · 2 + 5) a la hora.
     let q = j1.inflow.as_ref().unwrap();
     assert!((q.at(1800.0) - 0.025).abs() < 1e-12 && (q.at(3600.0) - 0.045).abs() < 1e-12);
+    // Fuera de la serie, SWMM usa sólo el caudal base.
+    assert!((q.at(0.0) - 0.005).abs() < 1e-12 && (q.at(4000.0) - 0.005).abs() < 1e-12);
     // Sin profundidad: corona del conducto más alto.
     assert_eq!(n.node_named("J2").unwrap().rim(), Some(9.6));
     let LinkKind::Conduit(c1) = &n.links[0].kind else {
@@ -496,6 +498,7 @@ S1 P J2 1 50 100 1 0
     let r = n.import_report.join("\n");
     for w in [
         "C3 (ARCH)",
+        "C1 (caudal máximo)",
         "TIDAL",
         "SUBCATCHMENTS",
         "coordenadas",

@@ -705,6 +705,10 @@ pub fn read(text: &str, name: &str, crs_label: String, crs_wkt: String) -> HsRes
                     std::f64::consts::PI * (a / 2.0 * b / 2.0 + b * z * d + b / a * (z * d).powi(2))
                 })
             }
+            "PARABOLIC" => {
+                let (a, b, h) = (f.num(5)?, f.num(6)?, f.num(7)?);
+                Box::new(move |d: f64| std::f64::consts::PI * a * b / 4.0 * d / h)
+            }
             "PYRAMIDAL" => {
                 let (a, b, z) = (f.num(5)?, f.num(6)?, f.num(7)?);
                 Box::new(move |d: f64| (a + 2.0 * z * d) * (b + 2.0 * z * d))
@@ -762,6 +766,9 @@ pub fn read(text: &str, name: &str, crs_label: String, crs_wkt: String) -> HsRes
     read_links(&s, &mut n, &curves, q, elevations, &mut report)?;
 
     let mut patterns = 0;
+    let end = option("END_DATE")
+        .zip(option("END_TIME"))
+        .and_then(|(d, t)| Some(parse_time(&d, &t)? - start?));
     for line in s.get("INFLOWS") {
         let f = Fields {
             section: "INFLOWS",
@@ -782,7 +789,19 @@ pub fn read(text: &str, name: &str, crs_label: String, crs_wkt: String) -> HsRes
         patterns += usize::from(line.len() > 7);
         let id = f.str(2)?;
         let t = match series.get(&id.to_lowercase()) {
-            Some(t) => t.points.clone(),
+            Some(t) => {
+                // Fuera de la serie SWMM toma caudal nulo; HYDROSIM mantiene
+                // el valor del extremo.
+                let mut p = t.points.clone();
+                if p[0].0 > 1.0 && p[0].1 != 0.0 {
+                    p.insert(0, (p[0].0 - 1.0, 0.0));
+                }
+                let last = p[p.len() - 1];
+                if last.1 != 0.0 && end.is_none_or(|e| last.0 < e) {
+                    p.push((last.0 + 1.0, 0.0));
+                }
+                p
+            }
             None if id.is_empty() => vec![(0.0, 0.0)],
             None => {
                 report.push(format!(
@@ -978,12 +997,16 @@ fn read_links(
         })
     };
     let mut omitted = Vec::new();
+    let mut ignored: Vec<String> = Vec::new();
     for line in s.get("CONDUITS") {
         let f = Fields {
             section: "CONDUITS",
             line,
         };
         let name = f.str(0)?;
+        if f.opt(8)? > 0.0 {
+            ignored.push(format!("{name} (caudal máximo)"));
+        }
         let Some(x) = shape(name) else {
             omitted.push(format!("{name} (sin sección)"));
             continue;
@@ -1027,6 +1050,14 @@ fn read_links(
             section: "LOSSES",
             line,
         });
+        if let Some(l) = &l
+            && (l.opt(3)? > 0.0 || l.opt(5)? > 0.0)
+        {
+            ignored.push(format!("{name} (pérdida media o infiltración)"));
+        }
+        if x.line.len() > 7 {
+            ignored.push(format!("{name} (control de alcantarilla)"));
+        }
         let (from, to) = (find(&f, 1)?, find(&f, 2)?);
         push(
             n,
@@ -1059,6 +1090,9 @@ fn read_links(
             omitted.push(format!("{name} (vertedero {kind})"));
             continue;
         };
+        if f.opt(7)? > 0.0 {
+            ignored.push(format!("{name} (contracciones laterales)"));
+        }
         let crest = offset(&f, 4, find(&f, 1)?.1)?;
         push(
             n,
@@ -1125,6 +1159,12 @@ fn read_links(
         report.push(format!(
             "Enlaces omitidos, sin equivalente todavía: {}.",
             omitted.join(", ")
+        ));
+    }
+    if !ignored.is_empty() {
+        report.push(format!(
+            "Datos de enlaces que no se usan: {}.",
+            ignored.join(", ")
         ));
     }
     Ok(())

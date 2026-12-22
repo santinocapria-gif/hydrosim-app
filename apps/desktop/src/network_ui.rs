@@ -2,16 +2,19 @@
 //! elementos, importación y exportación `.inp`, y resultados por elemento.
 
 use crate::app::{AppState, Level};
+use crate::edits::Item;
 use crate::hydro_ui::{dirty, muted, unit_drag};
 use crate::surface_ui::{combo, line_plot, series_editor};
 use crate::terrain_ui::{CrsPicker, MapXform, active_raster};
 use crate::theme;
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use hs_gis::Crs;
+use hs_model::last_number;
 use hs_model::network::*;
 use hs_model::surface::TimeSeries;
 use hs_simulation::results::{EXCHANGE_FILE, FLOWS_FILE, LEVELS_FILE, Table};
 use hs_simulation::{NetworkSummary, Run, inp};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -211,22 +214,17 @@ fn new_network(app: &mut AppState) {
         );
         return;
     };
-    let name = format!("Red {}", o.project.networks.len() + 1);
-    let n = Network::new(name, crs.label(), crs.wkt);
+    let last = last_number("Red ", o.project.networks.iter().map(|n| &n.name));
+    let n = Network::new(format!("Red {}", last + 1), crs.label(), crs.wkt);
     app.network.active = Some(n.id);
     o.project.networks.push(n);
     select(app, None);
     dirty(app);
 }
 
-fn remove_network(app: &mut AppState, id: Uuid) {
+pub(crate) fn remove_network(app: &mut AppState, id: Uuid) {
     let Some(o) = app.open.as_mut() else { return };
     o.project.networks.retain(|n| n.id != id);
-    for m in &mut o.project.surface_models {
-        if m.network == Some(id) {
-            m.network = None;
-        }
-    }
     app.network = NetworkUi::default();
     dirty(app);
 }
@@ -350,7 +348,7 @@ pub(crate) fn modals(app: &mut AppState, ctx: &egui::Context) {
 
 fn adopt(app: &mut AppState, n: Network, crs: &Crs) {
     let Some(o) = app.open.as_mut() else { return };
-    let def = crs.epsg.map_or(crs.wkt.clone(), |e| format!("EPSG:{e}"));
+    let def = crs.definition();
     let note = match &o.project.info.crs {
         Some(p) if *p != def => Some(format!(
             "La red está en {}, distinto del CRS del proyecto ({p}). En la Vista 2D no se reproyecta; en la simulación, sí.",
@@ -435,19 +433,14 @@ pub(crate) fn panel(app: &mut AppState, ui: &mut egui::Ui) {
     };
     ui.separator();
     let mut new = net.clone();
-    let mut remove = false;
     ui.horizontal_wrapped(|ui| {
         ui.label("Nombre");
         ui.add_sized([200.0, 20.0], egui::TextEdit::singleline(&mut new.name));
         ui.label(muted(&net.crs_label));
-        remove = ui.button("Eliminar red").clicked();
+        crate::edits::remove_button(app, ui, Item::Network(net.id));
     });
     if new != net && !new.name.trim().is_empty() {
         commit(app, new, u32::MAX);
-    }
-    if remove {
-        remove_network(app, net.id);
-        return;
     }
     if !net.import_report.is_empty() {
         egui::CollapsingHeader::new(format!(
@@ -1553,12 +1546,18 @@ pub(crate) fn interact(
     false
 }
 
-/// Colores de la corrida mostrada, si es de una red.
+/// Colores de la corrida mostrada, si es de la red que se dibuja. Con una sola
+/// red en el proyecto es esa, aunque se le haya cambiado el nombre.
 fn run_colors(app: &AppState) -> Option<&NetworkSummary> {
     if app.network.plain_colors {
         return None;
     }
-    crate::surface_ui::shown_run(app)?.summary.network.as_ref()
+    let s = crate::surface_ui::shown_run(app)?
+        .summary
+        .network
+        .as_ref()?;
+    let only = app.open.as_ref()?.project.networks.len() == 1;
+    (only || current(app)?.name == s.name).then_some(s)
 }
 
 pub(crate) fn fill_color(f: f64) -> Color32 {
@@ -1593,6 +1592,16 @@ pub(crate) fn paint(
         None => net,
     };
     let run = run_colors(app);
+    let fills: HashMap<&str, f64> = run
+        .iter()
+        .flat_map(|r| &r.links)
+        .filter_map(|k| Some((k.name.as_str(), k.max_fill?)))
+        .collect();
+    let peaks: HashMap<&str, bool> = run
+        .iter()
+        .flat_map(|r| &r.nodes)
+        .map(|k| (k.name.as_str(), k.max_level > k.rim))
+        .collect();
     let clip = painter.clip_rect().expand(20.0);
     let names = xf.scale <= NAMES_SCALE;
     let font = egui::FontId::proportional(11.0);
@@ -1602,7 +1611,7 @@ pub(crate) fn paint(
         painter.rect_filled(r.expand(1.5), 2.0, Color32::from_black_alpha(150));
         painter.galley(at, g, Color32::WHITE);
     };
-    let position: std::collections::HashMap<u32, egui::Pos2> = net
+    let position: HashMap<u32, egui::Pos2> = net
         .nodes
         .iter()
         .map(|k| (k.id, xf.to_screen(k.position)))
@@ -1629,10 +1638,7 @@ pub(crate) fn paint(
             continue;
         }
         let on = u.selected == Some(l.id);
-        let fill = run
-            .and_then(|r| r.links.iter().find(|k| k.name == l.name))
-            .and_then(|k| k.max_fill);
-        let color = fill.map_or(LINK, fill_color);
+        let color = fills.get(l.name.as_str()).map_or(LINK, |f| fill_color(*f));
         if on {
             painter.line_segment([*a, *b], Stroke::new(7.0, Color32::from_white_alpha(90)));
         }
@@ -1672,10 +1678,9 @@ pub(crate) fn paint(
         if !clip.contains(p) {
             continue;
         }
-        let result = run.and_then(|r| r.nodes.iter().find(|q| q.name == k.name));
-        let color = match result {
-            Some(r) if r.max_level > r.rim => theme::ERROR,
-            Some(_) => theme::OK,
+        let color = match peaks.get(k.name.as_str()) {
+            Some(true) => theme::ERROR,
+            Some(false) => theme::OK,
             None => NODE,
         };
         let on = u.selected == Some(k.id) || u.link_from == Some(k.id);

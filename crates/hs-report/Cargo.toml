@@ -1,0 +1,32 @@
+[package]
+name = "hs-report"
+description = "Informe PDF y video de una corrida."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-gis.workspace = true
+hs-simulation.workspace = true
+hs-post.workspace = true
+typst = "0.15.1"
+typst-pdf = "0.15.1"
+typst-layout = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+sha2 = "0.11"
+# La misma versión que usa Typst.
+resvg = { version = "0.47", default-features = false, features = ["text", "raster-images"] }
+chrono.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hs-terrain.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

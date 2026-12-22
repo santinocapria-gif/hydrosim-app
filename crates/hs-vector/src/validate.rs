@@ -42,6 +42,22 @@ fn duplicates(v: &[Vertex], closed: bool, issues: &mut Vec<Issue>) {
 
 /// Valida una geometría. Lista vacía = válida.
 pub fn validate(g: &Geometry) -> Vec<Issue> {
+    let mut issues = extent(g);
+    if let Geometry::Polygon { exterior, holes } = g
+        && !issues.contains(&Issue::NonFinite)
+    {
+        issues.extend(
+            std::iter::once(exterior)
+                .chain(holes)
+                .filter_map(|r| ring_self_intersection(r))
+                .map(|(edge_a, edge_b)| Issue::SelfIntersection { edge_a, edge_b }),
+        );
+    }
+    issues
+}
+
+/// Todo menos los cruces: vértices suficientes, distintos y con extensión.
+pub fn extent(g: &Geometry) -> Vec<Issue> {
     let mut issues = Vec::new();
     if g.vertices().any(|v| !v.iter().all(|c| c.is_finite())) {
         issues.push(Issue::NonFinite);
@@ -70,12 +86,6 @@ pub fn validate(g: &Geometry) -> Vec<Issue> {
                 duplicates(ring, true, &mut issues);
                 if signed_area(ring).abs() < 1e-12 {
                     issues.push(Issue::ZeroArea);
-                }
-                if let Some((a, b)) = ring_self_intersection(ring) {
-                    issues.push(Issue::SelfIntersection {
-                        edge_a: a,
-                        edge_b: b,
-                    });
                 }
             }
         }

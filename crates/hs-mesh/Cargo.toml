@@ -11,6 +11,7 @@ hs-core.workspace = true
 hs-model.workspace = true
 hs-gis.workspace = true
 hs-vector.workspace = true
+rayon = "1.12"
 
 [lints]
 workspace = true

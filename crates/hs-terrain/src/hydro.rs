@@ -5,7 +5,10 @@
 //! Llenado por *priority-flood* (Barnes, Lehman y Mulla, 2014, *Computers &
 //! Geosciences* 62). Direcciones D8 (O'Callaghan y Mark, 1984) sobre la
 //! superficie llena; en zonas planas se sigue el orden del llenado, que
-//! siempre conduce a una salida. El borde del DEM y las celdas junto a NoData
+//! siempre conduce a una salida. El aporte se calcula además con D∞ (Tarboton,
+//! 1997, *Water Resources Research* 33), que reparte cada celda entre las dos
+//! que rodean su máxima pendiente: en las laderas no lo encauza en las ocho
+//! direcciones de la grilla. Cauces y cuencas usan D8, que no los divide. El borde del DEM y las celdas junto a NoData
 //! son salidas, y allí la pendiente se prolonga hacia afuera.
 
 use hs_core::{HsError, HsResult};
@@ -40,6 +43,8 @@ pub struct FlowAnalysis {
     pub receiver: Vec<u32>,
     /// Celdas aguas arriba, incluida la propia (0 = sin dato).
     pub accumulation: Vec<u32>,
+    /// Lo mismo con D∞.
+    pub spread: Vec<f32>,
     /// Celdas ordenadas de aguas arriba a aguas abajo.
     order: Vec<u32>,
     /// De mayor a menor volumen.
@@ -208,6 +213,7 @@ pub fn analyze(r: &Raster) -> HsResult<FlowAnalysis> {
         }
     }
 
+    let spread = spread(&filled, &receiver, &order, [w, h], [dx, dy]);
     let cell_area = (r.geo.dx * r.geo.dy).abs();
     let depressions = find_depressions(r, &filled, cell_area);
     Ok(FlowAnalysis {
@@ -217,9 +223,74 @@ pub fn analyze(r: &Raster) -> HsResult<FlowAnalysis> {
         filled,
         receiver,
         accumulation,
+        spread,
         order,
         depressions,
     })
+}
+
+/// Acumulación D∞ sobre la superficie llena `z`. Donde no hay pendiente, o el
+/// agua sale del terreno, vale lo que decidió D8.
+fn spread(
+    z: &[f32],
+    receiver: &[u32],
+    order: &[u32],
+    [w, h]: [usize; 2],
+    [dx, dy]: [f64; 2],
+) -> Vec<f32> {
+    // Vecino por un lado y, de ahí, a la esquina: las ocho caras de Tarboton.
+    const FACETS: [[(i64, i64); 2]; 8] = [
+        [(1, 0), (1, -1)],
+        [(1, 0), (1, 1)],
+        [(0, 1), (1, 1)],
+        [(0, 1), (-1, 1)],
+        [(-1, 0), (-1, 1)],
+        [(-1, 0), (-1, -1)],
+        [(0, -1), (-1, -1)],
+        [(0, -1), (1, -1)],
+    ];
+    let mut total: Vec<f64> = z
+        .iter()
+        .map(|v| if v.is_nan() { 0.0 } else { 1.0 })
+        .collect();
+    for &c in order {
+        let c = c as usize;
+        if receiver[c] == NONE {
+            continue;
+        }
+        let at = |(i, j): (i64, i64)| {
+            let (x, y) = ((c % w) as i64 + i, (c / w) as i64 + j);
+            let k = (x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
+                .then(|| y as usize * w + x as usize)?;
+            (!z[k].is_nan()).then(|| (k, z[k] as f64))
+        };
+        let z0 = z[c] as f64;
+        // Pendiente, las dos celdas y la parte que va a la de la esquina.
+        let mut best = (0.0, [receiver[c] as usize; 2], 0.0);
+        for [side, corner] in FACETS {
+            let (Some((k1, z1)), Some((k2, z2))) = (at(side), at(corner)) else {
+                continue;
+            };
+            let (d1, d2) = if side.1 == 0 { (dx, dy) } else { (dy, dx) };
+            let (s1, s2) = ((z0 - z1) / d1, (z1 - z2) / d2);
+            let widest = d2.atan2(d1);
+            let angle = s2.atan2(s1);
+            let (slope, part) = if angle <= 0.0 {
+                (s1, 0.0)
+            } else if angle >= widest {
+                ((z0 - z2) / d1.hypot(d2), 1.0)
+            } else {
+                (s1.hypot(s2), angle / widest)
+            };
+            if slope > best.0 {
+                best = (slope, [k1, k2], part);
+            }
+        }
+        let (_, [a, b], part) = best;
+        total[a] += total[c] * (1.0 - part);
+        total[b] += total[c] * part;
+    }
+    total.iter().map(|v| *v as f32).collect()
 }
 
 fn find_depressions(r: &Raster, filled: &[f32], cell_area: f64) -> Vec<Depression> {

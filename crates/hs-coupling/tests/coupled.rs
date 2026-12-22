@@ -327,12 +327,43 @@ fn result_does_not_depend_on_the_network_step() {
 #[test]
 fn a_whole_event_closes_the_joint_balance() {
     let _g = serial();
-    let b = event();
+    let b = event(|_| true).unwrap();
     assert!(b.surcharged > 20.0 && b.captured > 20.0, "{b:?}");
     assert!(b.relative_error.abs() < 5e-3, "{b:?}");
 }
 
-fn event() -> Balance {
+/// La misma tormenta con los pasos hidráulicos en la placa de video.
+#[test]
+fn the_graphics_card_gives_the_same_joint_balance() {
+    let _g = serial();
+    let on_card = |s: &mut Solver| match hs_gpu::Device::open() {
+        Ok(d) => {
+            s.accelerate(|setup| Ok(Box::new(d.solver(setup)?)))
+                .unwrap();
+            true
+        }
+        Err(e) => {
+            eprintln!("test omitido: {e}");
+            false
+        }
+    };
+    let Some(b) = event(on_card) else { return };
+    let a = event(|_| true).unwrap();
+    println!("{a:?}\n{b:?}");
+    // El de la superficie es exacto: el error es el de la red en los dos.
+    assert!((a.relative_error - b.relative_error).abs() < 5e-4);
+    for (x, y) in [
+        (a.captured, b.captured),
+        (a.surcharged, b.surcharged),
+        (a.surface_outflow, b.surface_outflow),
+        (a.network_outflow, b.network_outflow),
+    ] {
+        assert!((x / y - 1.0).abs() < 5e-3, "{x} {y}");
+    }
+}
+
+/// `prepare` puede cambiar el solver, o cancelar.
+fn event(prepare: impl FnOnce(&mut Solver) -> bool) -> Option<Balance> {
     let mut g = Grid::rectangular(100, 30, 2.0, 0.02, |x, y| {
         20.0 - 0.006 * x + 0.01 * (y - 30.0f64).abs()
     });
@@ -382,7 +413,7 @@ fn event() -> Balance {
         depression_m: 0.0,
     };
     let rain = hs_hydrology::storm::uniform(60.0, 20.0).unwrap();
-    let s = Solver::new(
+    let mut s = Solver::new(
         &g,
         Params::default(),
         vec![Boundary::FreeFall],
@@ -390,7 +421,10 @@ fn event() -> Balance {
         Some(rain),
     )
     .unwrap();
+    if !prepare(&mut s) {
+        return None;
+    }
     let (mut k, _d) = couple(s, &g, &n.0, 7200.0);
     k.run_until(7200.0, |_| {}).unwrap();
-    k.balance()
+    Some(k.balance())
 }

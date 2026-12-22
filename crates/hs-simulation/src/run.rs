@@ -1,14 +1,15 @@
 //! Integración de un modelo y escritura de resultados.
 
-use crate::prepare::{Job, PreparedNetwork, prepare};
+use crate::prepare::{Job, PreparedNetwork, Processor, prepare};
 use crate::results::*;
 use hs_core::{HsError, HsResult, mass::MassTerm};
 use hs_coupling::{Coupled, Settings};
 use hs_gis::{Crs, GeoTransform, Raster, write_geotiff};
-use hs_surface::{Params, Solver};
+use hs_surface::{Equations, Params, Solver};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
+use std::time::Instant;
 
 /// Tope de instantes guardados por corrida.
 const MAX_FRAMES: f64 = 1000.0;
@@ -16,6 +17,9 @@ const MAX_FRAMES: f64 = 1000.0;
 const SERIES_EVERY: f64 = 60.0;
 /// Error relativo de volumen a partir del cual se advierte (hoja de ruta).
 const BALANCE_LIMIT: f64 = 1e-8;
+/// Número de Froude desde el que la ecuación inercial local deja de ser una
+/// buena aproximación.
+const INERTIAL_FROUDE: f64 = 0.5;
 /// Lo mismo para superficie y red juntas: el criterio de la hoja de ruta, y el
 /// valor desde el que el resultado no se considera utilizable.
 const JOINT_LIMITS: [f64; 2] = [0.005, 0.02];
@@ -40,7 +44,7 @@ pub fn run(
     started: impl FnOnce(usize, &[String]),
     mut progress: impl FnMut(Progress),
 ) -> HsResult<Summary> {
-    let clock = std::time::Instant::now();
+    let clock = Instant::now();
     let m = job.surface_model()?;
     if m.duration_s / m.output_every_s > MAX_FRAMES {
         return Err(HsError::InvalidInput(format!(
@@ -53,14 +57,25 @@ pub fn run(
             out.display()
         )));
     }
-    let p = prepare(job)?;
-    let solver = Solver::new(
+    let mut p = prepare(job)?;
+    let mut solver = Solver::new(
         &p.grid,
-        Params::default(),
+        Params {
+            equations: m.equations,
+            ..Params::default()
+        },
         p.boundaries.clone(),
         p.materials.clone(),
         p.rain.clone(),
     )?;
+    if job.processor == Processor::Gpu
+        && let Err(e) = hs_gpu::accelerate(&mut solver)
+    {
+        // El resultado es el mismo, sólo tarda más.
+        p.warnings
+            .push(format!("Se calculó en la CPU, sin la placa de video: {e}."));
+    }
+    let device = solver.device().map(str::to_string);
     std::fs::create_dir_all(out)?;
     let json = |e: serde_json::Error| HsError::InvalidInput(e.to_string());
     std::fs::write(
@@ -114,18 +129,15 @@ pub fn run(
         let k = times.len();
         let from = (k - 1) as f64 * m.output_every_s;
         for r in 1..=rows {
-            let t = (from + m.output_every_s * r as f64 / rows as f64).min(m.duration_s);
+            let mut t = from + m.output_every_s * r as f64 / rows as f64;
+            // Sin un instante de más por el redondeo de los múltiplos.
+            if t > m.duration_s - 1e-6 * m.output_every_s {
+                t = m.duration_s;
+            }
             if t <= e.surface().time() {
                 continue;
             }
-            // Avisos frecuentes aunque el tramo sea lento.
-            let mut notice = std::time::Instant::now();
-            e.run_until(t, |x| {
-                if notice.elapsed().as_millis() >= 500 {
-                    notice = std::time::Instant::now();
-                    progress(x.within(m.duration_s, k));
-                }
-            })?;
+            e.run_until(t, |x| progress(x.within(m.duration_s, k)))?;
             if let (Engine::Coupled(c), Some(w)) = (&e, &mut network_series) {
                 w.row(t, c)?;
             }
@@ -185,8 +197,11 @@ pub fn run(
         wall_s: clock.elapsed().as_secs_f64(),
         cell_size: m.cell_size,
         active_cells: p.report.active,
+        uniform_cells: m.coarsening.map(|_| p.report.uniform),
         blocked_cells: p.report.blocked,
         duration_s: m.duration_s,
+        equations: m.equations,
+        device,
         times,
         steps: d.steps,
         dt_min: d.dt_min,
@@ -212,6 +227,15 @@ pub fn run(
         summary.warnings.push(format!(
             "Error de volumen {:.1e} mayor que el admisible ({BALANCE_LIMIT:.0e}): resultado no confiable.",
             summary.balance.relative_error
+        ));
+    }
+    if m.equations == Equations::LocalInertial {
+        summary.warnings.push(inertial_warning(&s));
+    }
+    let above = s.diagnostics().above_curve_m;
+    if above > 0.0 {
+        summary.warnings.push(format!(
+            "El agua superó en {above:.2} m el último nivel de una curva nivel–caudal: desde ahí se usó el último caudal. Extendé la curva."
         ));
     }
     if let Some(n) = &summary.network {
@@ -246,17 +270,29 @@ impl Engine {
         }
     }
 
+    /// Avisa cada medio segundo de reloj aunque el tramo sea lento.
     fn run_until(&mut self, t: f64, mut tick: impl FnMut(Progress)) -> HsResult<()> {
+        let mut last = Instant::now();
+        let mut due = || {
+            let due = last.elapsed().as_millis() >= 500;
+            if due {
+                last = Instant::now();
+            }
+            due
+        };
         match self {
-            Self::Surface(s) => {
-                while s.time() < t {
-                    s.step(t - s.time());
+            Self::Surface(s) => s.advance_to(t, |s| {
+                if due() {
+                    s.sync();
                     tick(Progress::of(s));
                 }
-                s.run_until(t);
-                Ok(())
-            }
-            Self::Coupled(c) => c.run_until(t, |c| tick(Progress::joint(c))),
+            }),
+            Self::Coupled(c) => c.run_until(t, |c| {
+                if due() {
+                    c.surface.sync();
+                    tick(Progress::joint(c));
+                }
+            }),
         }
     }
 }
@@ -457,6 +493,21 @@ fn network_summary(c: Coupled, n: &PreparedNetwork) -> HsResult<(Solver, Network
     ))
 }
 
+fn inertial_warning(s: &Solver) -> String {
+    let x = s.extremes();
+    let wet = x.depth.iter().filter(|h| **h >= hs_surface::FROUDE_DEPTH);
+    let wet = wet.count().max(1);
+    let fast = x.froude.iter().filter(|f| **f > INERTIAL_FROUDE).count();
+    let share = 100.0 * fast as f64 / wet as f64;
+    let mut out = "Ecuaciones simplificadas (inercial local): resultado aproximado.".to_string();
+    if share >= 0.5 {
+        out += &format!(
+            " En el {share:.0} % del área mojada el flujo fue rápido (Froude mayor que {INERTIAL_FROUDE}) y esta ecuación no lo representa bien: ahí usá las completas."
+        );
+    }
+    out
+}
+
 fn network_warnings(n: &NetworkSummary) -> Vec<String> {
     let mut out = Vec::new();
     let e = n.balance.relative_error.abs();
@@ -498,9 +549,7 @@ struct Maps<'a> {
 impl Maps<'_> {
     fn write(&self, f: Field, v: impl Fn(usize) -> f64) -> HsResult<()> {
         let g = self.grid;
-        let data = (0..g.len())
-            .map(|c| if g.active[c] { v(c) as f32 } else { f32::NAN })
-            .collect();
+        let data = g.raster(|c| v(c) as f32);
         let geo = GeoTransform::north_up(g.origin[0], g.origin[1], g.dx);
         let r = Raster::new(g.nx, g.ny, geo, self.crs.clone(), data)?;
         write_geotiff(&self.out.join(f.file()), &r)

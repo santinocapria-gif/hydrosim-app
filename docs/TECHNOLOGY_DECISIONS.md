@@ -15,7 +15,7 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 
 ## ADR-003 HEC-RAS sólo como referencia de validación
 - **Razones**: código cerrado [V]; sin API 2D paso a paso; términos de uso.
-- **Uso**: modelos equivalentes ejecutados en HEC-RAS 6.x; lectura de HDF5 en `hs-validation`.
+- **Uso**: `hs-validation` compara con resultados publicados de HEC-RAS 7.0.1 (Benchmark1d2d, Apache-2.0). No hace falta tener HEC-RAS ni leer sus archivos.
 
 ## ADR-004 Solver 2D propio: FV Godunov HLLC + reconstrucción hidrostática, explícito
 - **Razones**: conservación exacta, captura sub/supercrítico y frentes secos, well-balanced, masivamente paralelo (CPU/GPU); esquema estándar en la literatura y en TRITON/SERGHEI/HiPIMS. Ninguna biblioteca Rust equivalente; integrar C++/CUDA externo perdería control del acoplamiento y del balance.
@@ -25,6 +25,10 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 ## ADR-005 Malla estructurada cartesiana primero
 - **Razones**: simplicidad, coalescencia de memoria en GPU, rasterización directa de DEM y obstáculos, verificación sencilla.
 - **Evolución**: bloques anidados 2:1; no estructurada sólo con benchmark que muestre ventaja.
+- **Bloques 2:1, implementados (Fase 9)**: grupos de 4 × 4 celdas que pueden ser 2, 4 u 8 veces más grandes. Son fijos durante la corrida. Se agrandan sólo donde el desnivel que no sigue un plano es menor que el admitido y no hay contorno, edificio, cambio de material, boca de la red ni polígono «Zona de detalle». Entre vecinos, incluso en diagonal, el tamaño cambia a lo sumo al doble.
+  - Con grupos de 8 × 8 los márgenes ocupaban casi todo el dominio; con 4 × 4, EA 4 pasa a usar el 18 % de las celdas.
+  - El mismo esquema numérico en todas las caras: con todos los bloques finos el resultado es idéntico bit a bit al de la malla uniforme. El volumen cierra al redondeo y el lago en reposo queda quieto a través de los cambios de tamaño.
+  - **Es una aproximación optativa**: una celda grande tiene más error de truncamiento. El caso `bloques` del informe de validación mide cuánto. No se combina con la ecuación inercial ni con la placa de video.
 
 ## ADR-006 GUI: egui + eframe + egui_dock
 - **Razones**: Rust puro, MIT/Apache, docking maduro, comparte dispositivo wgpu con el viewport 3D (sin copias), iteración rápida con Claude Code, precedente en visualización científica (Rerun).
@@ -39,6 +43,12 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Razones**: portable, sin toolkit CUDA, mismo contexto que el render.
 - **Criterio de activación**: benchmark reproducible ≥5× vs CPU en ≥1 M celdas y concordancia con f64 en toda la batería de validación.
 - **Plan B**: CUDA vía `cudarc` si wgpu no alcanza el objetivo.
+- **Implementado (Fase 9, `hs-gpu`)**: el mismo esquema de segundo orden, en f32. La lluvia, la infiltración, la red y el balance siguen en la CPU en f64.
+  - El agua de cada celda se guarda en unidades enteras y cada cara resta de un lado lo que suma del otro: el volumen no se pierde por redondeo.
+  - Las cotas se guardan sobre un nivel de referencia, en metros enteros más un resto: así f32 no las redondea.
+  - Los pasos se envían en tandas de unos 0,1 s: Windows corta las que pasan de 2 s.
+- **Activación**: la app no la supone. «Probar la placa» mide las dos rutas en la computadora del usuario con 62 500 y con 1 millón de celdas, y sólo queda habilitada si alcanza 5× con 1 millón y los resultados concuerdan. `hydrosim gpu` hace lo mismo sin interfaz.
+- **Estado del criterio**: la concordancia se comprobó con la batería sobre un emulador (`hydrosim-validate --gpu`; ver el informe de validación). **La velocidad en una placa real no está medida**: el entorno de desarrollo no tiene.
 
 ## ADR-009 GIS: GDAL + PROJ
 - **Razones**: estándar de facto, MIT, soporta GeoTIFF/SHP/GPKG/DXF y todos los CRS argentinos.
@@ -47,17 +57,23 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Hallazgo**: los códigos EPSG de POSGAR 94 (22181–22187) y POSGAR 98 (22171–22177) estaban invertidos en la investigación inicial; ahora los verifica un test contra `proj.db`.
 
 ## ADR-010 CAD: acadrust (MPL-2.0) con ODA File Converter como plan B
-- **Pendiente [I]**: probar con DWG reales del usuario en Fase 2.
+- **Probado** con un DWG real de AutoCAD (AC1032, 7 MB). Está en coordenadas locales: no hay georreferenciación de planos.
 
 ## ADR-011 Persistencia: carpeta-paquete con SQLite + GeoTIFF + Zarr
 - **Razones**: transacciones atómicas, migraciones versionadas, resultados chunked comprimidos sin cargar todo en RAM.
 - **Serialización**: serde; JSON/TOML para bibliotecas editables; `postcard` para IPC y checkpoints.
 
 ## ADR-012 Procesos: GUI + worker + CLI
-- **Razones**: aislamiento de fallos, SWMM de instancia única, escenarios en paralelo, ejecución headless para validación.
+- **Razones**: aislamiento de fallos, SWMM de instancia única, corridas en paralelo, ejecución headless para validación.
 
 ## ADR-013 Informes y exportación
-- PDF con Typst (lib), gráficos con plotters/egui_plot, CSV nativo, MP4 con ffmpeg externo.
+- PDF con Typst (lib), gráficos propios en SVG, CSV nativo, MP4 con ffmpeg externo.
+- **Implementado en Fase 8** (`hs-post` calcula y dibuja; `hs-report` arma el PDF y el video):
+  - **Mismo archivo, byte a byte**: el PDF lleva la fecha de la corrida, no la del momento, y sólo las fuentes incluidas en `typst-assets`. Dos informes iguales vienen de la misma corrida y las mismas opciones.
+  - Gráficos SVG propios en lugar de plotters: 300 líneas, sin dependencia, los mismos en el informe de validación.
+  - **ffmpeg no se distribuye**: se usa el instalado (`HYDROSIM_FFMPEG` o el `PATH`). Si no está, se guardan imágenes PNG numeradas. Así su licencia no alcanza al programa.
+  - Un cuadro por instante guardado, sin interpolar: el video muestra sólo lo calculado.
+- **Peligrosidad**: clases H1 a H6 de la guía australiana AIDR 7-3 (2017), con el máximo simultáneo de tirante por velocidad. Es una clasificación publicada, no una norma argentina.
 
 ## ADR-014 Calidad
 - `cargo test` + `nextest`, `proptest` para invariantes (masa, positividad), `criterion` para benchmarks, `insta` para snapshots de informes, `clippy -D warnings`, `cargo-deny` (licencias + capas), CI en GitHub Actions `windows-latest`.
@@ -80,7 +96,7 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
   - El volumen perdido al llenar un conducto seco es proporcional al largo del tramo: 1,6 / 0,65 / 0,32 % con 40 / 10 / 5 m.
 - **Costo**: con `SLOT` la sección en carga crece con la presión y la pérdida por fricción sale hasta 5 % menor que Manning. Con `EXTRAN` coincide (0,03 %), pero se priorizó conservar el agua.
 - **Captación**: ecuaciones de HEC-22 (las mismas que usa SWMM 5.2), con el tirante del modelo 2D en vez de las fórmulas de eficiencia en pendiente.
-- **Revisar** en Fase 7, con el EA test 8A.
+- **Revisado en Fase 7**: tres casos acoplados con solución exacta y un ensayo de laboratorio lo confirman. EA 8A sigue pendiente por falta de datos.
 
 ## ADR-018 Superficie del agua en la GPU
 - **Decisión**: fondo y dos instantes van como texturas de una celda por texel. Los vértices son las esquinas de celda y se calculan en el shader; no hay malla en memoria. Las partículas se mueven en un compute shader.

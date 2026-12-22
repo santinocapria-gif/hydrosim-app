@@ -100,20 +100,89 @@ struct GroundOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    @location(2) ok: f32,     // menos de 1 en triángulos con algún punto sin dato
 };
 
+struct Ground {
+    corner: vec2<f32>,    // primer punto, local
+    cell: vec2<f32>,
+    size: vec2<i32>,
+    reach: f32,           // alcance del nivel más fino
+    above: f32,           // altura de la cámara fuera de las cotas del terreno
+};
+
+@group(1) @binding(1) var<uniform> t: Ground;
+@group(1) @binding(2) var heights: texture_2d<f32>;
+
+const TILE = 64u;
+// Tramo final del alcance en que un nivel toma la forma del siguiente.
+const MORPH = 0.14;
+
+struct Spot {
+    p: vec3<f32>,
+    grad: vec2<f32>,
+    ok: f32,
+};
+
+// Punto del terreno y su pendiente, medida con los vecinos a `s` celdas.
+fn spot(at: vec2<i32>, s: i32) -> Spot {
+    let last = t.size - 1;
+    let c = min(at, last);
+    var o: Spot;
+    let xy = t.corner + vec2<f32>(c * vec2<i32>(1, -1)) * t.cell;
+    let z = textureLoad(heights, c, 0).x;
+    o.p = vec3<f32>(xy, z);
+    if (z < NO_CELL) {
+        o.p.z = 0.0;
+        return o;
+    }
+    o.ok = 1.0;
+    for (var k = 0; k < 2; k++) {
+        var a = c;
+        var b = c;
+        a[k] = max(c[k] - s, 0);
+        b[k] = min(c[k] + s, last[k]);
+        var za = textureLoad(heights, a, 0).x;
+        var zb = textureLoad(heights, b, 0).x;
+        if (za < NO_CELL) { a = c; za = z; }
+        if (zb < NO_CELL) { b = c; zb = z; }
+        if (b[k] > a[k]) { o.grad[k] = (zb - za) / (f32(b[k] - a[k]) * t.cell[k]); }
+    }
+    // Las filas crecen hacia el sur.
+    o.grad.y = -o.grad.y;
+    return o;
+}
+
 @vertex
-fn terrain_vs(@location(0) pos: vec3<f32>, @location(1) grad: vec2<f32>) -> GroundOut {
+fn terrain_vs(
+    @builtin(vertex_index) v: u32,
+    @location(0) at: vec2<u32>,
+    @location(1) step: u32,
+    @location(2) top: u32,
+) -> GroundOut {
+    let k = vec2<u32>(v % (TILE + 1u), v / (TILE + 1u));
+    let s = i32(step);
+    var a = spot(vec2<i32>(at + k * step), s);
+    let d = length(vec3<f32>(a.p.xy - g.eye.xy, t.above)) / (t.reach * f32(step));
+    let m = select(clamp((d - 1.0) / MORPH + 1.0, 0.0, 1.0), 0.0, top == 1u);
+    if (m > 0.0) {
+        let b = spot(vec2<i32>(at + (k & vec2<u32>(~1u)) * step), 2 * s);
+        a.p = mix(a.p, b.p, m);
+        a.grad = mix(a.grad, b.grad, m);
+        a.ok = select(a.ok * b.ok, b.ok, m == 1.0);
+    }
     var o: GroundOut;
-    o.clip = project(exag(pos));
-    o.pos = pos;
-    o.normal = vec3<f32>(-grad * g.view.x, 1.0);
+    o.clip = project(exag(a.p));
+    o.pos = a.p;
+    o.normal = vec3<f32>(-a.grad * g.view.x, 1.0);
+    o.ok = a.ok;
     return o;
 }
 
 @fragment
 fn terrain_fs(i: GroundOut) -> @location(0) vec4<f32> {
     let dz = fwidth(i.pos.z);
+    if (i.ok < 0.9999) { discard; }
     // Donde hay fondo del modelo se ve ese, no los dos superpuestos.
     if ((g.cells.w & 1u) != 0u && bed_at(cell_of(i.pos.xy)) > NO_CELL) { discard; }
     return vec4<f32>(ground_color(i.pos.z, i.normal, dz), 1.0);

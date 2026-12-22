@@ -3,7 +3,7 @@
 use hs_core::{HsError, HsResult};
 use hs_coupling::Layout;
 use hs_gis::{Crs, Raster, crs::transform};
-use hs_mesh::{Grid, MeshInput, MeshReport};
+use hs_mesh::{Coarsen, Crest, Grid, MeshInput, MeshReport};
 use hs_model::Project;
 use hs_model::hydrology::Hyetograph;
 use hs_model::network::Network;
@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+/// Parte de las celdas desde la que agrandar no ahorra tiempo: cada paso cuesta
+/// más por celda (caso `bloques` de la validación: 42 % de las celdas, 41 % del
+/// tiempo; 80 %, 130 %).
+const COARSE_WORTH: f64 = 0.6;
+
 /// Lo necesario para correr un modelo, sin depender del archivo de proyecto:
 /// se guarda junto a los resultados para poder repetir la corrida.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22,6 +27,19 @@ pub struct Job {
     pub root: PathBuf,
     pub project: Project,
     pub model: Uuid,
+    /// Depende de la computadora, no del modelo.
+    #[serde(default)]
+    pub processor: Processor,
+}
+
+/// Dónde se hacen los pasos hidráulicos.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Processor {
+    #[default]
+    Cpu,
+    /// Placa de video; si no puede, la CPU, con una advertencia.
+    Gpu,
 }
 
 impl Job {
@@ -33,22 +51,16 @@ impl Job {
             .iter()
             .find(|m| m.id == model)
             .ok_or_else(|| HsError::InvalidInput("el modelo 2D no existe".into()))?;
-        let layers: Vec<Uuid> = m
-            .building_layers
-            .iter()
-            .copied()
-            .chain(m.zones.iter().map(|z| z.layer))
-            .chain(m.boundaries.iter().map(|b| b.line.layer))
-            .chain(m.domain.map(|d| d.layer))
-            .collect();
+        let layers: Vec<Uuid> = m.layers().collect();
+        let detailed =
+            |v: &VectorLayer| m.coarsening.is_some() && v.count(FeatureClass::Detail) > 0;
         let mut p = Project::new(project.info.name.clone());
         p.info = project.info.clone();
-        p.scenarios = project.scenarios.clone();
         p.terrains = project.terrains.clone();
         p.vectors = project
             .vectors
             .iter()
-            .filter(|v| layers.contains(&v.id))
+            .filter(|v| layers.contains(&v.id) || detailed(v))
             .cloned()
             .collect();
         p.materials = project.materials.clone();
@@ -69,6 +81,7 @@ impl Job {
             root,
             project: p,
             model,
+            processor: Processor::Cpu,
         })
     }
 
@@ -161,6 +174,33 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     for id in &m.building_layers {
         buildings.extend(polygons(*id, FeatureClass::Building)?);
     }
+    let mut crests = Vec::new();
+    for c in &m.crests {
+        let l = layer(c.layer)?;
+        let lines = || {
+            l.features.iter().filter(|f| {
+                f.class == FeatureClass::Breakline && !matches!(f.geometry, Geometry::Point(_))
+            })
+        };
+        let flat = lines().filter(|f| !f.has_z).count();
+        if c.height_m.is_none() && flat > 0 {
+            return Err(HsError::InvalidInput(format!(
+                "la capa '{}' tiene {flat} líneas de quiebre sin cota: indicá la altura del cordón o muro sobre el terreno",
+                l.name
+            )));
+        }
+        if lines().next().is_none() {
+            warnings.push(format!(
+                "La capa '{}' no tiene líneas de clase {}: no agrega cordones ni muros.",
+                l.name,
+                FeatureClass::Breakline.label()
+            ));
+        }
+        crests.extend(lines().map(|f| Crest {
+            line: &f.geometry,
+            above: c.height_m,
+        }));
+    }
     let mut zones = Vec::new();
     for z in &m.zones {
         let polys = polygons(z.layer, z.class)?;
@@ -177,16 +217,41 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     for b in &m.boundaries {
         lines.push(feature(b.line, &format!("borde '{}'", b.name))?);
     }
+    let network =
+        m.network
+            .map(|id| {
+                let n =
+                    p.networks.iter().find(|n| n.id == id).ok_or_else(|| {
+                        HsError::InvalidInput("la red del modelo no existe".into())
+                    })?;
+                n.validate_to_run()
+                    .map_err(|e| HsError::InvalidInput(format!("red '{}': {e}", n.name)))?;
+                network_to_crs(n, crs, &mut warnings)
+            })
+            .transpose()?;
+    let coarsen = m.coarsening.map(|c| Coarsen {
+        levels: c.levels,
+        relief: c.relief_m,
+        detail: layers
+            .iter()
+            .flat_map(|l| &l.features)
+            .filter(|f| f.class == FeatureClass::Detail)
+            .map(|f| &f.geometry)
+            .collect(),
+        points: network.iter().flat_map(places).collect(),
+    });
     let (grid, report) = hs_mesh::build(&MeshInput {
         dem,
         cell_size: m.cell_size,
         domain: m.domain.map(|d| feature(d, "dominio")).transpose()?,
         buildings,
+        crests,
         manning: p.materials.iter().map(|m| m.manning_n).collect(),
         default_material: material(m.default_material)?,
         zones,
         boundaries: lines,
         perimeter: m.perimeter.is_some(),
+        coarsen,
     })?;
 
     for (b, n) in m.boundaries.iter().zip(&report.faces) {
@@ -204,6 +269,13 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
             dem.cell_size()
         ));
     }
+    let used_cells = report.active as f64 / report.uniform.max(1) as f64;
+    if m.coarsening.is_some() && used_cells > COARSE_WORTH {
+        warnings.push(format!(
+            "Las celdas más grandes sólo bajan la cantidad al {:.0} %: la corrida puede tardar más que con todas iguales.",
+            100.0 * used_cells
+        ));
+    }
     if report.no_terrain > 0 {
         warnings.push(format!(
             "{} celdas del dominio no tienen datos de terreno y quedaron afuera.",
@@ -214,6 +286,18 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
         warnings.push(format!(
             "{} edificios son más chicos que la celda y no bloquean el flujo.",
             report.lost_buildings
+        ));
+    }
+    if report.buried_crests > 0 {
+        warnings.push(format!(
+            "{} cordones o muros quedan por debajo del terreno y no cambian nada: revisá su cota.",
+            report.buried_crests
+        ));
+    }
+    if let Some(w) = narrowest_street(&layers).filter(|w| *w < STREET_CELLS * m.cell_size) {
+        warnings.push(format!(
+            "La calle más angosta mide {w:.1} m, unas {:.1} celdas de ancho. Con menos de {STREET_CELLS} se pierden el cordón y la cuneta.",
+            w / m.cell_size
         ));
     }
     if report.lost_roof_m2 > 0.0 {
@@ -241,16 +325,9 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     {
         warnings.push("La simulación termina antes que la tormenta.".into());
     }
-    let network =
-        m.network
-            .map(|id| {
-                let n =
-                    p.networks.iter().find(|n| n.id == id).ok_or_else(|| {
-                        HsError::InvalidInput("la red del modelo no existe".into())
-                    })?;
-                network_on(n, m, &grid, crs, &mut warnings)
-            })
-            .transpose()?;
+    let network = network
+        .map(|n| network_on(n, m, &grid, &mut warnings))
+        .transpose()?;
     let network_has_water = network.as_ref().is_some_and(|n| {
         n.network
             .nodes
@@ -304,16 +381,46 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     })
 }
 
+/// Celdas a lo ancho de una calle por debajo de las cuales se avisa: una por
+/// cuneta y dos de calzada.
+const STREET_CELLS: f64 = 4.0;
+
+/// Ancho medio (m) de la calle más angosta dibujada como polígono. El de una
+/// franja larga es el doble del área sobre el perímetro.
+fn narrowest_street(layers: &[VectorLayer]) -> Option<f64> {
+    layers
+        .iter()
+        .flat_map(|l| &l.features)
+        .filter(|f| f.class == FeatureClass::Street)
+        .filter_map(|f| {
+            let Geometry::Polygon { exterior, holes } = &f.geometry else {
+                return None;
+            };
+            let around = |r: &Vec<Vertex>| {
+                let ends = [r[r.len() - 1], r[0]];
+                hs_vector::algo::length(r) + hs_vector::algo::length(&ends)
+            };
+            let rings = std::iter::once(exterior).chain(holes);
+            let perimeter: f64 = rings.filter(|r| r.len() > 2).map(around).sum();
+            let width: f64 = 2.0 * hs_vector::algo::polygon_area(exterior, holes) / perimeter;
+            width.is_finite().then_some(width)
+        })
+        .min_by(f64::total_cmp)
+}
+
+/// Dónde la red puede intercambiar agua con la superficie.
+fn places(n: &Network) -> impl Iterator<Item = [f64; 2]> {
+    let inlets = n.inlets.iter().map(|i| i.position);
+    inlets.chain(n.nodes.iter().map(|k| k.position))
+}
+
+/// `n` ya está en el CRS de la malla.
 fn network_on(
-    n: &Network,
+    n: Network,
     m: &SurfaceModel,
     grid: &Grid,
-    crs: &Crs,
     warnings: &mut Vec<String>,
 ) -> HsResult<PreparedNetwork> {
-    n.validate_to_run()
-        .map_err(|e| HsError::InvalidInput(format!("red '{}': {e}", n.name)))?;
-    let n = network_to_crs(n, crs, warnings)?;
     let layout = hs_coupling::layout(&n, grid)?;
     warnings.extend(layout.warnings.iter().cloned());
     if layout.connections.is_empty() && layout.outfalls.is_empty() {

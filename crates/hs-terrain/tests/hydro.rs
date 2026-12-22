@@ -201,3 +201,44 @@ fn slope_leaves_through_the_edge() {
         assert_eq!((a.receiver[c], a.accumulation[c]), (NONE, 8), "fila {y}");
     }
 }
+
+/// En un cono el aporte por celda a una distancia dada es igual en todas las
+/// direcciones. D8 lo junta en ocho rayos; D∞, no.
+#[test]
+fn dinf_spreads_evenly_on_a_cone() {
+    const N: usize = 121;
+    let r = raster(N, N, 1.0, |x, y| {
+        200.0 - (x as f32 - 60.0).hypot(y as f32 - 60.0)
+    });
+    let f = analyze(&r).unwrap();
+    let mut error = [0.0f64; 2];
+    let mut n = 0.0;
+    for c in 0..N * N {
+        let d = (c % N) as f64 - 60.0;
+        let d = d.hypot((c / N) as f64 - 60.0);
+        if (39.5..40.5).contains(&d) {
+            // π d² / 2 π d
+            let exact = d / 2.0;
+            let far = |a: f64| (a / exact - 1.0).powi(2);
+            error[0] += far(f.accumulation[c] as f64);
+            error[1] += far(f.spread[c] as f64);
+            n += 1.0;
+        }
+    }
+    let [d8, dinf] = error.map(|e| (e / n).sqrt());
+    assert!(dinf < 0.35 && dinf < 0.4 * d8, "{d8} {dinf}");
+}
+
+/// Con depresiones, llanos y huecos sin dato, todo sale una sola vez.
+#[test]
+fn dinf_loses_nothing() {
+    let mut r = rough();
+    r.data[15 * r.width + 12] = f32::NAN;
+    let f = analyze(&r).unwrap();
+    let valid = r.data.iter().filter(|z| !z.is_nan()).count();
+    let out: f64 = (0..r.data.len())
+        .filter(|c| !r.data[*c].is_nan() && f.receiver[*c] == NONE)
+        .map(|c| f.spread[c] as f64)
+        .sum();
+    assert!((out / valid as f64 - 1.0).abs() < 1e-5, "{out} {valid}");
+}

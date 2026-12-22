@@ -182,7 +182,7 @@ pub struct Coupled {
 impl Coupled {
     /// Escribe `red.inp` en `dir` y abre el motor. `net` en el CRS de la malla.
     pub fn new(
-        surface: Solver,
+        mut surface: Solver,
         net: &Network,
         layout: &Layout,
         dir: &Path,
@@ -288,6 +288,13 @@ impl Coupled {
             });
         }
         let links = net.links.iter().map(pipe).collect::<HsResult<Vec<_>>>()?;
+        let touched: Vec<usize> = layout
+            .connections
+            .iter()
+            .map(|c| c.cell)
+            .chain(layout.outfalls.iter().map(|o| o.cell))
+            .collect();
+        surface.watch(&touched);
         let initial_storage = [surface.storage(), engine.storage()];
         Ok(Self {
             last_window: vec![0.0; layout.connections.len()],
@@ -321,8 +328,9 @@ impl Coupled {
         })
     }
 
-    /// Avanza hasta `t` exactamente. `tick` se llama después de cada ventana.
-    pub fn run_until(&mut self, t: f64, mut tick: impl FnMut(&Self)) -> HsResult<()> {
+    /// Avanza hasta `t` exactamente. `tick` se llama después de cada ventana;
+    /// para leer el balance tiene que sincronizar la superficie.
+    pub fn run_until(&mut self, t: f64, mut tick: impl FnMut(&mut Self)) -> HsResult<()> {
         let from = self.surface.time();
         if t <= from {
             return Ok(());
@@ -341,8 +349,7 @@ impl Coupled {
             self.window(end, dt)?;
             tick(self);
         }
-        self.surface.run_until(t);
-        Ok(())
+        self.surface.advance_to(t, |_| ())
     }
 
     fn window(&mut self, end: f64, dt: f64) -> HsResult<()> {
@@ -370,6 +377,7 @@ impl Coupled {
             let d = self.surface.step(end - self.surface.time());
             self.exchange(d, self.surface.time() - start, dt);
         }
+        self.surface.health()?;
 
         for n in &mut self.nodes {
             let q = n.window / dt;
@@ -402,7 +410,6 @@ impl Coupled {
     /// Intercambio de todas las bocas durante un paso `d` de la superficie, a
     /// `elapsed` segundos del inicio de una ventana de `dt`.
     fn exchange(&mut self, d: f64, elapsed: f64, dt: f64) {
-        let cell_area = self.surface.grid().cell_area();
         for (k, c) in self.connections.iter().enumerate() {
             let Some(i) = self.node_of[c.node] else {
                 continue;
@@ -410,6 +417,7 @@ impl Coupled {
             let n = &mut self.nodes[i];
             let depth = self.surface.free_depth(c.cell);
             let bed = self.surface.bed(c.cell);
+            let cell_area = self.surface.grid().area(c.cell);
             let surface = bed + depth;
             // Nivel del nodo contando lo entregado que todavía no se ve.
             let area = n.model.area_at(n.head - n.model.invert);

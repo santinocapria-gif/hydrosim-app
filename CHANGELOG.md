@@ -1,5 +1,97 @@
 # Changelog
 
+## [Sin publicar] — Fase 9: Optimización
+### Agregado
+- Cálculo en la placa de video. La app no lo supone: «Probar la placa de video» lo compara con la CPU en esa computadora y sólo lo habilita si es al menos 5 veces más rápido y da lo mismo. `hydrosim gpu` hace la prueba sin interfaz.
+- Celdas más grandes (hasta 8 veces) donde el terreno es parejo, optativas por modelo, y clase «Zona de detalle» para los polígonos que deben quedar finos.
+- Vista 3D: el terreno se ve con todo el detalle del DEM de cerca, hasta 8192 puntos por lado.
+- Cordones, muros y terraplenes: las capas «Línea de quiebre» levantan las celdas que cruzan, con la cota dibujada o con una altura sobre el terreno. El armado de la malla avisa si la celda es muy grande para las calles dibujadas.
+- Análisis topográfico: área aportante con D∞ (Tarboton, 1997).
+- Deshacer y rehacer en Hidrología y Superficie 2D.
+- Quitar del proyecto terrenos, capas y redes, con confirmación y sólo si nada los usa. El archivo original queda en la carpeta del proyecto.
+- Duplicar un modelo 2D: es la forma de armar un escenario.
+- `hydrosim-validate`: casos `bloques` y `cordon`, y opción `--gpu`.
+- Control automático de licencias y de capas en `cargo test`.
+
+### Cambiado
+- El solver no recorre el terreno seco: mismo resultado, menos tiempo. Usa menos memoria: 9 millones de celdas entran en 3,4 GB.
+- Los proyectos guardados pasan a la versión 7: una versión anterior de HYDROSIM avisa que no los puede abrir.
+- **La llegada del agua se cuenta desde los 5 cm.** Con lluvia, la primera gota marcaba la llegada en todas las celdas a la vez. El mapa de llegada de las corridas anteriores no se muestra.
+- Se quita la lista de escenarios del proyecto: no intervenía en ningún cálculo.
+- Validación: un caso con un valor inválido o con error de volumen mayor que 1e-8 no cumple.
+
+### Corregido
+Cambian resultados. **Hay que repetir las corridas en que el agua pasa por encima de cordones, muros o escalones, y reimportar los DWG o DXF con bloques:**
+- **Sobre un cordón o un muro de una celda de ancho pasaba un tercio menos de agua que la debida.** El agua que sube un escalón ahora conserva su energía.
+- Bloques de AutoCAD con punto base distinto de cero: quedaban corridos.
+- Celdas de borde: con un solo vecino, una película de agua cuesta arriba cambiaba el flujo de golpe. Los resultados cerca del contorno cambian apenas.
+- El paso de tiempo no tenía en cuenta un nivel o caudal impuesto que estaba por subir.
+- Ecuación inercial: oscilaba con pasos largos; ahora usa un número de Courant de 0,6.
+- Series de caudal importadas de un `.inp`: fuera de la serie el caudal es cero, como en SWMM.
+
+Proyecto y archivos:
+- Duplicar un proyecto no copiaba los terrenos, tomaba lo guardado en lugar de lo que se ve y fallaba con «/» o «:» en el nombre.
+- Dos ventanas podían abrir el mismo proyecto y pisarse.
+- Cerrar sin responder la recuperación borraba el autoguardado; el de una versión anterior no se podía recuperar.
+- Si fallaba sólo la copia de respaldo, el guardado figuraba como fallido.
+- Borrar una tormenta o un material en uso impedía guardar. Ahora no se pueden borrar.
+- Puntos: las comas decimales se leían como separador, y una columna de más se tomaba como cota.
+- DEM con factor de escala, con infinitos o con las filas de sur a norte. Uno sin ninguna celda con dato se rechaza.
+- La primera línea ilegible de una tormenta pasaba por encabezado; ahora es un error. Se leen archivos que no son UTF-8.
+- La línea de comandos guardaba mal un sistema de coordenadas sin código EPSG.
+- CSV: un texto que empieza como fórmula ya no se ejecuta al abrirlo en Excel.
+
+Aplicación:
+- Un terreno ilegible se volvía a intentar sin fin.
+- Los colores de una corrida se veían sobre otra red con los mismos nombres.
+- Los polígonos con huecos se pintaban enteros.
+- Arrastrar un vértice ignoraba objetos de otra capa con el mismo número.
+- El registro mostraba la hora UTC.
+
+### Limitaciones conocidas
+- **La placa de video no se probó en una real**: el entorno de desarrollo sólo tiene un emulador.
+- Las celdas más grandes son una aproximación: en la validación el nivel máximo cambió hasta 10 cm y la llegada, hasta 2,7 horas de 48. Si se agrandan pocas, la corrida tarda más; el armado de la malla lo avisa. No se combinan con la ecuación inercial ni con la placa de video.
+
+## [Sin publicar] — Fase 8: Postproceso
+### Agregado
+- Informe PDF de una corrida: resumen, balance, advertencias, mapas de tirante, velocidad y peligrosidad, edificios alcanzados, secciones, red y comparación opcional con otra corrida. El mismo informe sale igual, byte a byte.
+- Secciones de resultados: líneas dibujadas en la vista 2D con esa clase. Perfil con terreno, agua en el instante de la línea de tiempo y nivel máximo; caudal estimado en el tiempo.
+- Comparación de dos corridas: mapa de diferencia y superficies que cambian.
+- Mapa de peligrosidad H1 a H6 (AIDR 7-3).
+- Tablas CSV para abrir en Excel (punto y coma, coma decimal).
+- Video del mapa de tirantes y de la Vista 3D: MP4 si ffmpeg está instalado; si no, imágenes PNG.
+- CLI: `runs`, `report`, `export-csv`, `compare` y `video`.
+- `hs-post` y `hs-report`.
+
+### Corregido
+- La CLI borraba el bloqueo y la recuperación de un proyecto abierto o cerrado de golpe: podía perderse lo no guardado. Ahora sólo lee, y se niega a modificar un proyecto en uso.
+- El valor bajo el cursor a la derecha del último píxel de un ráster era el de la fila siguiente.
+
+### Limitaciones conocidas
+- El caudal por una sección se estima con los resultados guardados: es aproximado.
+- El video de la Vista 3D no incluye las partículas.
+
+## [Sin publicar] — Pendientes de la Fase 4
+### Agregado
+- Ecuación inercial local, a elección en cada modelo 2D: aproximada y más rápida, para flujo lento. El resultado avisa en qué parte del área mojada el flujo fue demasiado rápido para usarla.
+- Borde de salida con curva nivel–caudal.
+- `hydrosim-validate`: caso `inercial`, contra LISFLOOD-FP con la misma ecuación y contra las ecuaciones completas.
+
+## [Sin publicar] — Fase 7: Validación
+### Agregado
+- `hs-validation` y el programa `hydrosim-validate`: 20 casos contra soluciones exactas, ensayos de laboratorio, una crecida medida y otros motores, más un estudio de convergencia y otro de sensibilidad.
+- `docs/VALIDATION_REPORT.md`: resultados, capacidades y límites de cada motor. Lo actualiza el programa.
+- `validation/`: datos de los casos con licencia abierta; el resto se baja con `--fetch` y suma de control.
+
+### Corregido
+- **El agua no entraba por un borde con caudal o nivel si el dominio era un polígono.** El limitador de vaciado tomaba como donante a la celda de afuera, siempre seca. Afecta a las corridas anteriores con esos bordes: **hay que repetirlas**. Las de lluvia no cambian. El caudal entrante informado en el balance salía 0.
+- Un nivel impuesto podía acelerar el agua sin límite: en una celda de esquina con dos caras de borde y al llenar de golpe un dominio seco.
+
+### Limitaciones conocidas
+- 19 de 20 casos cumplen. EA 5 se aparta 0,1 cm más que el límite en uno de sus siete puntos.
+- Sin datos para EA 3, 6A, 6B, 7, 8A y 8B: esas situaciones no están validadas.
+- La captación por bocas sale 16 % alta con láminas finas, contra ensayos de laboratorio.
+
 ## [Sin publicar] — Fase 6: Visualización avanzada
 ### Agregado
 - Vista 3D de resultados: superficie del agua coloreada por tirante o velocidad, fondo del modelo, flechas de velocidad, partículas trazadoras, edificios, geometría apoyada en el terreno y red enterrada con el nivel de cada cámara y el llenado de los conductos en el instante mostrado.
@@ -60,7 +152,7 @@
 ### Limitaciones conocidas
 - **Solver sin contrastar con los EA 2D benchmarks** (faltan los datos): validado sólo con soluciones analíticas y balance. Falta además compararlo con otro motor.
 - Pendientes: solver inercial local, curva h–Q, lluvia variable en el espacio, reanudar una corrida.
-- La celda usa la cota promedio: cordones y muros más angostos que la celda se pierden.
+- La celda usa la cota promedio: cordones y muros más angostos que la celda se pierden (se agregan con líneas de quiebre desde la Fase 9).
 - Los techos descargan en todo su perímetro, sin retención.
 - El agua no se ve todavía en 3D (Fase 6).
 
@@ -80,10 +172,10 @@
 - Advertencias con un símbolo que la fuente no tiene.
 
 ### Limitaciones conocidas
-- D∞ no está implementado (previsto en ARCHITECTURE §5.1).
+- Sin D∞ (agregado en la Fase 9).
 - La cobertura de cada subcuenca se carga a mano: no se deduce de los polígonos.
 - El área de una subcuenca es una copia; no sigue cambios del polígono.
-- Los cambios de hidrología no entran en deshacer/rehacer.
+- Los cambios de hidrología no entran en deshacer/rehacer (agregado en la Fase 9).
 
 ## [Sin publicar] — Fase 2: Terreno y geometría
 ### Agregado

@@ -87,6 +87,14 @@ impl Crs {
         Ok(self.wkt == other.wkt || self.spatial_ref()? == other.spatial_ref()?)
     }
 
+    /// Texto que lo define y del que se puede volver a leer.
+    pub fn definition(&self) -> String {
+        match self.epsg {
+            Some(c) => format!("EPSG:{c}"),
+            None => self.wkt.clone(),
+        }
+    }
+
     /// Etiqueta corta para la interfaz.
     pub fn label(&self) -> String {
         match self.epsg {
@@ -101,6 +109,10 @@ impl Crs {
     }
 }
 
+pub(crate) fn transformer(from: &Crs, to: &Crs) -> HsResult<CoordTransform> {
+    CoordTransform::new(&from.spatial_ref()?, &to.spatial_ref()?).map_err(gerr)
+}
+
 /// Transforma coordenadas en el lugar, de `from` a `to`.
 pub fn transform(from: &Crs, to: &Crs, xs: &mut [f64], ys: &mut [f64]) -> HsResult<()> {
     if xs.len() != ys.len() {
@@ -109,7 +121,7 @@ pub fn transform(from: &Crs, to: &Crs, xs: &mut [f64], ys: &mut [f64]) -> HsResu
     if xs.is_empty() {
         return Ok(());
     }
-    let t = CoordTransform::new(&from.spatial_ref()?, &to.spatial_ref()?).map_err(gerr)?;
+    let t = transformer(from, to)?;
     let mut zs = vec![0.0; xs.len()];
     t.transform_coords(xs, ys, &mut zs).map_err(gerr)
 }

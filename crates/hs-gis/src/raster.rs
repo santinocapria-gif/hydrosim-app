@@ -140,6 +140,24 @@ pub struct Raster {
     pub data: Vec<f32>,
 }
 
+/// Sombreado de relieve (Horn 1981), azimut 315°, altura 45°. Devuelve 0..1.
+/// `NaN` en vecinos se trata replicando el valor central.
+pub fn hillshade(z: [[f32; 3]; 3], cell: f64, exaggeration: f64) -> f32 {
+    let c = z[1][1];
+    let g = |v: f32| if v.is_nan() { c } else { v } as f64;
+    let (a, b, cc) = (g(z[0][0]), g(z[0][1]), g(z[0][2]));
+    let (d, f) = (g(z[1][0]), g(z[1][2]));
+    let (gg, h, i) = (g(z[2][0]), g(z[2][1]), g(z[2][2]));
+    let dzdx = ((cc + 2.0 * f + i) - (a + 2.0 * d + gg)) / (8.0 * cell) * exaggeration;
+    let dzdy = ((gg + 2.0 * h + i) - (a + 2.0 * b + cc)) / (8.0 * cell) * exaggeration;
+    let slope = (dzdx * dzdx + dzdy * dzdy).sqrt().atan();
+    let aspect = dzdy.atan2(-dzdx);
+    let zen = (90f64 - 45.0).to_radians();
+    let az = (360.0 - 315.0 + 90.0f64).to_radians();
+    let v = zen.cos() * slope.cos() + zen.sin() * slope.sin() * (az - aspect).cos();
+    v.clamp(0.0, 1.0) as f32
+}
+
 /// Estadísticas básicas de los valores válidos.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RasterStats {
@@ -173,8 +191,34 @@ impl Raster {
         })
     }
 
+    /// Ordena las filas de norte a sur y las columnas de oeste a este, si venían
+    /// al revés (grillas XYZ, por ejemplo): el resto del programa lo supone.
+    fn north_up(mut self) -> Self {
+        if self.geo.is_rotated() {
+            return self;
+        }
+        if self.geo.dy > 0.0 {
+            self.geo.y0 += self.height as f64 * self.geo.dy;
+            self.geo.dy = -self.geo.dy;
+            let rows: Vec<&[f32]> = self.data.rchunks_exact(self.width).collect();
+            self.data = rows.concat();
+        }
+        if self.geo.dx < 0.0 {
+            self.geo.x0 += self.width as f64 * self.geo.dx;
+            self.geo.dx = -self.geo.dx;
+            self.data
+                .chunks_exact_mut(self.width)
+                .for_each(<[f32]>::reverse);
+        }
+        self
+    }
+
     #[inline]
     pub fn get(&self, col: usize, row: usize) -> Option<f32> {
+        // Sin esto, una columna de más caería en la fila siguiente.
+        if col >= self.width {
+            return None;
+        }
         let v = *self.data.get(row * self.width + col)?;
         (!v.is_nan()).then_some(v)
     }
@@ -298,19 +342,21 @@ pub fn read_raster(path: &Path) -> HsResult<(Raster, bool)> {
     };
     let band = ds.rasterband(1).map_err(gerr)?;
     let nodata = band.no_data_value();
+    let empty = nodata.map(|n| n as f32);
+    // Algunos DEM guardan enteros con escala: cotas en centímetros, por ejemplo.
+    let (scale, offset) = (band.scale().unwrap_or(1.0), band.offset().unwrap_or(0.0));
     let buf: Buffer<f32> = band
         .read_as::<f32>((0, 0), (w, h), (w, h), None)
         .map_err(gerr)?;
     let mut data = buf.into_shape_and_vec().1;
-    if let Some(nd) = nodata {
-        let nd32 = nd as f32;
-        for v in &mut data {
-            if *v == nd32 || (nd.is_nan() && v.is_nan()) {
-                *v = f32::NAN;
-            }
+    for v in &mut data {
+        if empty == Some(*v) || !v.is_finite() {
+            *v = f32::NAN;
+        } else if (scale, offset) != (1.0, 0.0) {
+            *v = (f64::from(*v) * scale + offset) as f32;
         }
     }
-    let r = Raster::new(w, h, geo, crs, data)?;
+    let r = Raster::new(w, h, geo, crs, data)?.north_up();
     tracing::debug!(path = %path.display(), w, h, "raster leído");
     Ok((r, nodata.is_some()))
 }
@@ -365,8 +411,8 @@ pub fn write_geotiff(path: &Path, r: &Raster) -> HsResult<()> {
     let mut buf = Buffer::new((r.width, r.height), data);
     band.write((0, 0), (r.width, r.height), &mut buf)
         .map_err(gerr)?;
-    ds.flush_cache().map_err(gerr)?;
-    Ok(())
+    // Al cerrar se escribe lo que falta: un disco lleno se nota recién acá.
+    ds.close().map_err(gerr)
 }
 
 /// Lee sólo los metadatos de un raster (rápido): tamaño y CRS declarado.
@@ -379,4 +425,23 @@ pub fn probe_raster(path: &Path) -> HsResult<(usize, usize, Option<Crs>)> {
         Err(_) => None,
     };
     Ok((w, h, crs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_stays_inside_the_row() {
+        let g = GeoTransform::north_up(0.0, 2.0, 1.0);
+        let r = Raster::new(2, 2, g, None, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        assert_eq!(r.get(1, 0), Some(2.0));
+        assert_eq!((r.get(2, 0), r.get(0, 2)), (None, None));
+    }
+
+    #[test]
+    fn flat_hillshade_equals_sun_elevation_cosine() {
+        let v = hillshade([[1.0; 3]; 3], 1.0, 1.0);
+        assert!((v as f64 - 45f64.to_radians().sin()).abs() < 1e-6);
+    }
 }

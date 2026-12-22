@@ -4,8 +4,8 @@
 //! explícitamente el tratamiento de NoData: una celda de salida es NoData si
 //! cualquiera de los 4 vecinos de origen lo es. No se extrapolan cotas.
 
-use crate::crs::transform;
-use crate::{Crs, GeoTransform, Raster};
+use crate::crs::{transform, transformer};
+use crate::{Crs, GeoTransform, Raster, gerr};
 use hs_core::{HsError, HsResult};
 
 /// Reproyecta `src` a `dst_crs` con interpolación bilineal.
@@ -74,6 +74,8 @@ pub fn reproject(src: &Raster, dst_crs: &Crs, cell_size: Option<f64>) -> HsResul
 
     // 2. Para cada celda destino: centro → CRS origen → muestreo bilineal.
     let mut data = vec![f32::NAN; width * height];
+    let back = transformer(dst_crs, src_crs)?;
+    let mut zs = vec![0.0; width];
     let mut bx = Vec::with_capacity(width);
     let mut by = Vec::with_capacity(width);
     for row in 0..height {
@@ -84,7 +86,9 @@ pub fn reproject(src: &Raster, dst_crs: &Crs, cell_size: Option<f64>) -> HsResul
             bx.push(x);
             by.push(y);
         }
-        transform(dst_crs, src_crs, &mut bx, &mut by)?;
+        zs.fill(0.0);
+        back.transform_coords(&mut bx, &mut by, &mut zs)
+            .map_err(gerr)?;
         for col in 0..width {
             if let Some(z) = src.sample_bilinear(bx[col], by[col]) {
                 data[row * width + col] = z as f32;

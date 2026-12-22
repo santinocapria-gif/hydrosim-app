@@ -1,0 +1,30 @@
+[package]
+name = "hs-validation"
+description = "Casos de referencia: soluciones exactas, otros motores, laboratorio y campo."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hydrosim-validate"
+path = "src/main.rs"
+
+[dependencies]
+hs-core.workspace = true
+hs-model.workspace = true
+hs-gis.workspace = true
+hs-mesh.workspace = true
+hs-surface.workspace = true
+hs-gpu.workspace = true
+hs-coupling.workspace = true
+hs-post.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tempfile.workspace = true
+sha2 = "0.11"
+
+[lints]
+workspace = true

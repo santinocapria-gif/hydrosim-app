@@ -1,5 +1,5 @@
 use hs_core::HsError;
-use hs_model::{Project, Scenario};
+use hs_model::Project;
 use hs_project::ProjectStore;
 
 fn pkg(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -12,7 +12,6 @@ fn save_open_roundtrip_is_identical() {
     let mut p = Project::new("Barrio Sur");
     p.info.description = "Cuenca urbana — ñandú, cotas IGN".into();
     p.info.crs = Some("EPSG:5347".into());
-    p.scenarios.push(Scenario::new("Sumideros obstruidos 50%"));
     let mut s = ProjectStore::create(&pkg(&d), &p).unwrap();
     p.info.author = "S.".into();
     s.save(&p).unwrap();
@@ -31,16 +30,23 @@ fn detects_unclean_shutdown_and_recovers_autosave() {
     let mut p = Project::new("P");
     let s = ProjectStore::create(&pkg(&d), &p).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    p.scenarios.push(Scenario::new("Cambio no guardado"));
+    p.info.author = "Cambio no guardado".into();
     s.autosave(&p).unwrap();
     drop(s); // simula cierre inesperado: no se llama close()
 
     let o = ProjectStore::open(&pkg(&d)).unwrap();
     assert!(o.unclean_shutdown);
     assert!(o.recovery_available);
-    assert_eq!(o.project.scenarios.len(), 1, "la base principal no cambia");
+    assert!(
+        o.project.info.author.is_empty(),
+        "la base principal no cambia"
+    );
     let rec = o.store.load_recovery().unwrap();
     assert_eq!(rec, p);
+    // Si se cierra sin decidir, se vuelve a ofrecer.
+    o.store.release().unwrap();
+    let o = ProjectStore::open(&pkg(&d)).unwrap();
+    assert!(!o.unclean_shutdown && o.recovery_available);
     o.store.close().unwrap();
 }
 
@@ -61,15 +67,22 @@ fn backups_rotate() {
 #[test]
 fn duplicate_gets_new_identity() {
     let d = tempfile::tempdir().unwrap();
-    let p = Project::new("Original");
+    let mut p = Project::new("Original");
     let s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    let source = s.terrain_dir().join("source").join("abc");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("dem.tif"), b"cotas").unwrap();
+    // Va lo que hay en pantalla, no lo último guardado.
+    p.info.description = "sin guardar".into();
     let dest = d.path().join("Copia.hsim");
-    s.duplicate_to(&dest, "Copia").unwrap();
+    s.duplicate_to(&p, &dest, "Copia").unwrap();
     s.close().unwrap();
+    let copied = std::fs::read(dest.join("terrain/source/abc/dem.tif")).unwrap();
+    assert_eq!(copied, b"cotas");
     let o = ProjectStore::open(&dest).unwrap();
     assert_eq!(o.project.info.name, "Copia");
     assert_ne!(o.project.info.id, p.info.id);
-    assert_eq!(o.project.scenarios, p.scenarios);
+    assert_eq!(o.project.info.description, "sin guardar");
     o.store.close().unwrap();
 }
 
@@ -291,6 +304,9 @@ fn surface_project() -> Project {
         output_every_s: 300.0,
         network: None,
         network_step_s: None,
+        equations: Equations::LocalInertial,
+        coarsening: None,
+        crests: vec![],
     });
     p.terrains.push(terrain);
     let mut n = Network::new("Pluvial", "EPSG:5347".into(), "wkt".into());
@@ -384,4 +400,72 @@ fn rejects_inconsistent_surface_models() {
             Some(BoundaryCondition::Stage(TimeSeries::constant(1.0))))
         .contains("contorno")
     );
+}
+
+/// La línea de comandos no puede llevarse puesta una sesión ajena.
+#[test]
+fn reading_leaves_the_open_session_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Project::new("P");
+    let s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    let saved = p.clone();
+    p.info.author = "Sin guardar".into();
+    s.autosave(&p).unwrap();
+
+    assert_eq!(ProjectStore::read(&pkg(&d)).unwrap(), saved);
+    assert!(ProjectStore::open_exclusive(&pkg(&d)).is_err());
+    assert_eq!(s.load_recovery().unwrap(), p);
+    s.close().unwrap();
+    ProjectStore::open_exclusive(&pkg(&d))
+        .unwrap()
+        .store
+        .close()
+        .unwrap();
+    assert!(ProjectStore::read(d.path()).is_err());
+}
+
+#[test]
+fn a_project_opens_in_one_window_at_a_time() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Project::new("P");
+    let s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    let e = ProjectStore::open(&pkg(&d)).err().unwrap().to_string();
+    assert!(e.contains("otra ventana"), "{e}");
+    // La sesión que lo tiene sigue igual, y al cerrarla se puede abrir.
+    assert!(pkg(&d).join("session.lock").exists());
+    s.close().unwrap();
+    let o = ProjectStore::open(&pkg(&d)).unwrap();
+    assert!(!o.unclean_shutdown);
+    o.store.close().unwrap();
+}
+
+#[test]
+fn a_failed_backup_does_not_hide_the_save() {
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Project::new("P");
+    let mut s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    std::fs::remove_dir(pkg(&d).join("backups")).unwrap();
+    std::fs::write(pkg(&d).join("backups"), b"").unwrap();
+    p.info.author = "A".into();
+    assert!(s.save(&p).unwrap().is_some());
+    s.close().unwrap();
+    assert_eq!(ProjectStore::read(&pkg(&d)).unwrap().info.author, "A");
+}
+
+/// El autoguardado de una versión anterior también se recupera.
+#[test]
+fn recovers_an_autosave_of_an_older_version() {
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Project::new("P");
+    let s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    p.info.author = "A".into();
+    s.autosave(&p).unwrap();
+    let c = rusqlite::Connection::open(pkg(&d).join("recovery/autosave.sqlite")).unwrap();
+    c.execute_batch(
+        "DROP TABLE network; CREATE TABLE scenario (id TEXT);
+         UPDATE meta SET value='5' WHERE key='schema_version'",
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(s.load_recovery().unwrap().info.author, "A");
 }

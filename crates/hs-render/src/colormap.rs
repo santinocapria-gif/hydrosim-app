@@ -1,4 +1,4 @@
-//! Escalas de color. Hipsométrica sobria (sin arcoíris), monótona en luminancia.
+//! Escalas de color: relieve en tonos sobrios, sin arcoíris, y agua en un solo tono.
 
 /// Paradas (t, [r,g,b]) lineales en sRGB 0..1.
 pub const HYPSOMETRIC: [(f32, [f32; 3]); 5] = [
@@ -37,24 +37,6 @@ pub fn sample(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
     stops[stops.len() - 1].1
 }
 
-/// Sombreado de relieve (Horn 1981), azimut 315°, altura 45°. Devuelve 0..1.
-/// `NaN` en vecinos se trata replicando el valor central.
-pub fn hillshade(z: [[f32; 3]; 3], cell: f64, exaggeration: f64) -> f32 {
-    let c = z[1][1];
-    let g = |v: f32| if v.is_nan() { c } else { v } as f64;
-    let (a, b, cc) = (g(z[0][0]), g(z[0][1]), g(z[0][2]));
-    let (d, f) = (g(z[1][0]), g(z[1][2]));
-    let (gg, h, i) = (g(z[2][0]), g(z[2][1]), g(z[2][2]));
-    let dzdx = ((cc + 2.0 * f + i) - (a + 2.0 * d + gg)) / (8.0 * cell) * exaggeration;
-    let dzdy = ((gg + 2.0 * h + i) - (a + 2.0 * b + cc)) / (8.0 * cell) * exaggeration;
-    let slope = (dzdx * dzdx + dzdy * dzdy).sqrt().atan();
-    let aspect = dzdy.atan2(-dzdx);
-    let zen = (90f64 - 45.0).to_radians();
-    let az = (360.0 - 315.0 + 90.0f64).to_radians();
-    let v = zen.cos() * slope.cos() + zen.sin() * slope.sin() * (az - aspect).cos();
-    v.clamp(0.0, 1.0) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,11 +46,5 @@ mod tests {
         assert_eq!(sample(&HYPSOMETRIC, 0.0), HYPSOMETRIC[0].1);
         assert_eq!(sample(&HYPSOMETRIC, 1.0), HYPSOMETRIC[4].1);
         assert_eq!(sample(&HYPSOMETRIC, f32::NAN), HYPSOMETRIC[0].1);
-    }
-
-    #[test]
-    fn flat_hillshade_equals_sun_elevation_cosine() {
-        let v = hillshade([[1.0; 3]; 3], 1.0, 1.0);
-        assert!((v as f64 - 45f64.to_radians().sin()).abs() < 1e-6);
     }
 }

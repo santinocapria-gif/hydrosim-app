@@ -12,7 +12,7 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - Cálculo y visualización desacoplados: `hs-render`/`hs-ui` nunca dependen de solvers, ni al revés.
 - No sacrificar conservación de masa por rendimiento. Todo volumen pasa por `hs_core::MassLedger`.
 - No presentar aproximaciones como resultados hidráulicos rigurosos; etiquetarlas en UI e informes.
-- No declarar un solver validado sin casos de referencia (`TESTING.md`).
+- No declarar validado lo que no tenga un caso en `docs/VALIDATION_REPORT.md`. Al cambiar un solver, correr `hydrosim-validate` y actualizar el informe.
 - No dejar botones/funciones simuladas como si estuvieran terminadas: lo no implementado se muestra como tal, con su fase.
 - No copiar código GPL ni propietario. Algoritmos publicados: citar el artículo.
 - SWMM: una simulación por proceso (estado global). Usar `hydrosim-worker` para correr en paralelo.
@@ -34,7 +34,10 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-terrain/src/hydro.rs` análisis topográfico (D8, depresiones, cuencas): no es hidráulica
 - `crates/hs-hydrology` tormentas, infiltración (= SWMM), lluvia neta sin tránsito
 - `crates/hs-coupling` superficie 2D + red en una corrida (bocas, ubicación, balance conjunto)
-- `crates/hs-mesh` malla cartesiana · `crates/hs-surface` solver 2D · `crates/hs-simulation` corrida, resultados y protocolo del worker
+- `crates/hs-mesh` malla cartesiana y bloques 2:1 (`blocks.rs`) · `crates/hs-surface` solver 2D · `crates/hs-gpu` sus pasos en la placa de video (mismo esquema: cambiar los dos juntos) · `crates/hs-simulation` corrida, resultados y protocolo del worker
+- `crates/hs-validation` batería de validación (`hydrosim-validate`) · `validation/` sus datos y licencias
 - `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
 - `crates/hs-simulation/src/frames.rs` lectura de instantes para el visor · `apps/desktop/src/playback.rs` reloj de reproducción · `view3d.rs` escena 3D
+- `crates/hs-post` perfiles, comparación, peligrosidad, mapas y gráficos SVG, CSV · `crates/hs-report` PDF (Typst) y video
+- `apps/desktop/src/post_ui.rs` secciones, comparación y exportación
 - `apps/desktop` GUI egui · `apps/worker` proceso de simulación · `apps/cli` headless

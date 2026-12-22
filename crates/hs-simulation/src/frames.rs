@@ -115,7 +115,8 @@ pub struct RunScene {
     pub network: Option<Network>,
 }
 
-pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
+/// El trabajo que generó una corrida.
+pub fn load_job(dir: &Path) -> HsResult<Job> {
     let text = std::fs::read_to_string(dir.join(JOB_FILE))?;
     let mut job: Job = serde_json::from_str(&text)
         .map_err(|e| HsError::CorruptProject(format!("{JOB_FILE}: {e}")))?;
@@ -123,6 +124,11 @@ pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
     if let Some(root) = dir.ancestors().nth(3) {
         job.root = root.to_path_buf();
     }
+    Ok(job)
+}
+
+pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
+    let job = load_job(dir)?;
     let file = dir.join(Field::Bed.file());
     let bed = if file.exists() {
         read_raster(&file)?.0
@@ -130,9 +136,7 @@ pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
         // Corridas anteriores a la Fase 6: se rearma la misma malla.
         let p = prepare(&job)?;
         let g = &p.grid;
-        let z = (0..g.len())
-            .map(|c| if g.active[c] { g.z[c] as f32 } else { f32::NAN })
-            .collect();
+        let z = g.raster(|c| g.z[c] as f32);
         let geo = GeoTransform::north_up(g.origin[0], g.origin[1], g.dx);
         Raster::new(g.nx, g.ny, geo, p.crs.clone(), z)?
     };

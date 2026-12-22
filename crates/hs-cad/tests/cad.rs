@@ -227,6 +227,47 @@ fn mirrored_circle_uses_ocs() {
     );
 }
 
+/// El punto base del bloque es el que cae en el punto de inserción. DXF escrito
+/// a mano: un bloque dibujado lejos del origen, y otro que lo contiene.
+#[test]
+fn blocks_are_placed_by_their_base_point() {
+    let block = |name: &str, base: [f64; 2], body: &str| {
+        format!(
+            "0\nBLOCK\n8\n0\n2\n{name}\n70\n0\n10\n{}\n20\n{}\n30\n0.0\n3\n{name}\n{body}0\nENDBLK\n8\n0\n",
+            base[0], base[1]
+        )
+    };
+    let insert = |name: &str, x: f64, y: f64, scale: f64| {
+        format!(
+            "0\nINSERT\n8\nI\n2\n{name}\n10\n{x}\n20\n{y}\n30\n0.0\n41\n{scale}\n42\n{scale}\n43\n{scale}\n"
+        )
+    };
+    let line = "0\nLINE\n8\n0\n10\n1000.0\n20\n500.0\n30\n0.0\n11\n1010.0\n21\n500.0\n31\n0.0\n";
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n{}{}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n",
+        block("CASA", [1000.0, 500.0], line),
+        block("LOTE", [7.0, 0.0], &insert("CASA", 8.0, 0.0, 1.0)),
+        insert("CASA", 20.0, 30.0, 2.0),
+        insert("LOTE", 100.0, 100.0, 1.0),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("base.dxf");
+    std::fs::write(&p, dxf).unwrap();
+    let d = read_cad(&p, 0.01).unwrap();
+    let ends: Vec<_> = d
+        .entities
+        .iter()
+        .map(|e| match &e.geometry {
+            Geometry::LineString(v) => [v[0][0], v[0][1], v[1][0], v[1][1]],
+            g => panic!("{g:?}"),
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [[20.0, 30.0, 40.0, 30.0], [101.0, 100.0, 111.0, 100.0]]
+    );
+}
+
 #[test]
 fn import_options_scale_and_exclude() {
     let d = read_document(&sample_doc(), 0.001);
@@ -260,6 +301,8 @@ fn class_guess() {
     assert_eq!(guess_class("Calles"), FeatureClass::Street);
     assert_eq!(guess_class("CANAL_PPAL"), FeatureClass::Channel);
     assert_eq!(guess_class("Cordón"), FeatureClass::Breakline);
+    assert_eq!(guess_class("HID-RIO"), FeatureClass::Channel);
+    assert_eq!(guess_class("BARRIO"), FeatureClass::Unclassified);
     assert_eq!(guess_class("xx"), FeatureClass::Unclassified);
 }
 

@@ -3,6 +3,7 @@
 
 use hs_core::{HsError, HsResult};
 use hs_gis::Raster;
+use hs_model::surface::Equations;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -26,7 +27,7 @@ pub enum Field {
     MaxSpeed,
     /// Máximo de tirante por velocidad simultáneos (m²/s).
     MaxDepthSpeed,
-    /// Primer instante con agua en movimiento (s).
+    /// Primer instante con [`hs_surface::ARRIVAL_DEPTH`] de agua (s).
     Arrival,
     /// Cota de fondo de la malla (m).
     Bed,
@@ -41,7 +42,7 @@ impl Field {
             Self::MaxDepth => "max_tirante.tif".into(),
             Self::MaxSpeed => "max_velocidad.tif".into(),
             Self::MaxDepthSpeed => "max_hv.tif".into(),
-            Self::Arrival => "llegada.tif".into(),
+            Self::Arrival => "llegada_5cm.tif".into(),
             Self::Bed => "fondo.tif".into(),
         }
     }
@@ -141,8 +142,17 @@ pub struct Summary {
     pub wall_s: f64,
     pub cell_size: f64,
     pub active_cells: usize,
+    /// Celdas que tendría la malla con todas del tamaño más fino; `None` si es
+    /// así.
+    #[serde(default)]
+    pub uniform_cells: Option<usize>,
     pub blocked_cells: usize,
     pub duration_s: f64,
+    #[serde(default)]
+    pub equations: Equations,
+    /// Placa de video usada; vacío si se calculó en la CPU.
+    #[serde(default)]
+    pub device: Option<String>,
     /// Instantes guardados (s).
     pub times: Vec<f64>,
     pub steps: u64,
@@ -155,6 +165,13 @@ pub struct Summary {
     #[serde(default)]
     pub network: Option<NetworkSummary>,
     pub warnings: Vec<String>,
+}
+
+impl Summary {
+    /// Área donde se calculó (m²).
+    pub fn domain_m2(&self) -> f64 {
+        self.uniform_cells.unwrap_or(self.active_cells) as f64 * self.cell_size.powi(2)
+    }
 }
 
 /// Encabezados y columnas.

@@ -5,22 +5,25 @@
 
 use crate::app::{AppState, Level};
 use crate::hydro_ui::{dirty, material_combo, muted, nice_step, unit_drag};
+use crate::post_ui::Tab;
 use crate::terrain_ui::{MapXform, active_raster};
 use crate::theme;
 use crate::vector_ui::{push_segment, selected_refs};
 use crate::worker::{self, Worker, WorkerMessage};
 use eframe::egui::{self, Color32, ColorImage, RichText, Stroke, TextureHandle, TextureOptions};
 use hs_gis::Raster;
-use hs_mesh::Side;
-use hs_model::Project;
+use hs_mesh::{Grid, Side};
 use hs_model::surface::{
-    BoundaryCondition, BoundaryLine, FeatureRef, MaterialZone, SurfaceModel, TimeSeries,
+    BoundaryCondition, BoundaryLine, Coarsening, CrestLines, Equations, FeatureRef, MaterialZone,
+    RatingCurve, SurfaceModel, TimeSeries,
 };
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
+use hs_model::{Project, last_number};
+use hs_post::map::Scale;
 use hs_render::colormap::{WATER, sample};
 use hs_simulation::results::new_run_dir;
 use hs_simulation::{Field, Frames, Job, Prepared, Progress, Run, list_runs, prepare};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use uuid::Uuid;
 
@@ -37,16 +40,22 @@ enum Kind {
     MaxSpeed,
     MaxDepthSpeed,
     Arrival,
+    /// Clase de peligrosidad.
+    Hazard,
+    /// Tirante máximo de la corrida elegida en Comparación menos el de ésta.
+    Difference,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Depth,
         Self::Speed,
         Self::MaxDepth,
         Self::MaxSpeed,
         Self::MaxDepthSpeed,
         Self::Arrival,
+        Self::Hazard,
+        Self::Difference,
     ];
 
     /// Nombre, unidad y factor desde SI.
@@ -57,7 +66,9 @@ impl Kind {
             Self::MaxDepth => ("Tirante máximo", "m", 1.0),
             Self::MaxSpeed => ("Velocidad máxima", "m/s", 1.0),
             Self::MaxDepthSpeed => ("Máximo de tirante × velocidad", "m²/s", 1.0),
-            Self::Arrival => ("Llegada del agua", "min", 1.0 / MIN),
+            Self::Arrival => ("Llegada de 5 cm de agua", "min", 1.0 / MIN),
+            Self::Hazard => ("Peligrosidad", "", 1.0),
+            Self::Difference => ("Diferencia de tirante máximo", "m", 1.0),
         }
     }
 
@@ -75,11 +86,17 @@ struct Map {
     depth: Option<Raster>,
     /// Tope de la escala.
     top: f64,
+    /// Escala por clases en vez de continua.
+    classes: Option<Scale>,
 }
 
 impl Map {
     fn wet(&self, k: usize, min_depth: f64) -> Option<f64> {
         let v = self.value.data[k];
+        if self.classes.is_some() {
+            // Ya trae sólo lo que se muestra.
+            return (!v.is_nan()).then_some(v as f64);
+        }
         let d = self.depth.as_ref().map_or(v, |d| d.data[k]);
         (!v.is_nan() && d as f64 >= min_depth).then_some(v as f64)
     }
@@ -126,8 +143,6 @@ pub(crate) struct SurfaceUi {
     tex: Option<(MapKey, [f64; 2], TextureHandle)>,
     series: Option<(PathBuf, Vec<String>, Vec<Vec<f64>>)>,
     curve: usize,
-    /// Resultados de la red en vez de los de la superficie.
-    network_results: bool,
 }
 
 impl Default for SurfaceUi {
@@ -150,7 +165,6 @@ impl Default for SurfaceUi {
             tex: None,
             series: None,
             curve: 0,
-            network_results: false,
         }
     }
 }
@@ -177,6 +191,32 @@ pub(crate) fn live_frames(app: &AppState) -> Option<Frames> {
     let r = app.surface.run.as_ref().filter(|r| !r.cancelled)?;
     let saved = r.progress.map_or(0, |p| p.saved);
     (saved > 0).then(|| Frames::live(&r.dir, &r.model, saved))
+}
+
+/// La otra corrida de la comparación cambió.
+pub(crate) fn forget_difference(app: &mut AppState) {
+    let s = &mut app.surface;
+    if s.map.as_ref().is_some_and(|m| m.key.1 == Kind::Difference) {
+        s.map = None;
+        s.tex = None;
+    }
+    if s.map_job
+        .as_ref()
+        .is_some_and(|m| m.0.1 == Kind::Difference)
+    {
+        s.map_job = None;
+    }
+    s.map_failed = None;
+}
+
+/// Muestra en la vista 2D la diferencia con la otra corrida.
+pub(crate) fn show_difference(app: &mut AppState) {
+    app.surface.kind = Kind::Difference;
+    app.surface.show_map = true;
+}
+
+pub(crate) fn runs(app: &AppState) -> &[Run] {
+    app.surface.runs.as_deref().unwrap_or(&[])
 }
 
 /// Corrida elegida en Resultados.
@@ -344,14 +384,24 @@ fn poll_map(app: &mut AppState, ctx: &egui::Context) {
     if !s.show_map || s.map_job.is_some() {
         return;
     }
-    let key = (run.dir.clone(), s.kind, 0);
+    // Diferencia y peligrosidad dependen también del tirante mínimo.
+    let extra = match s.kind {
+        Kind::Hazard | Kind::Difference => (1e4 * s.min_depth).round() as usize,
+        _ => 0,
+    };
+    let other = match (s.kind, app.post.other()) {
+        (Kind::Difference, None) => return,
+        (Kind::Difference, o) => o.cloned(),
+        _ => None,
+    };
+    let key = (run.dir.clone(), s.kind, extra);
     if s.map.as_ref().is_some_and(|m| m.key == key) || s.map_failed.as_ref() == Some(&key) {
         return;
     }
     let (run, k, min_depth) = (run.clone(), key.clone(), s.min_depth);
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(load_map(&run, k, min_depth).map_err(|e| e.to_string()));
+        let _ = tx.send(load_map(&run, other.as_deref(), k, min_depth).map_err(|e| e.to_string()));
     });
     s.map_job = Some((key, rx));
 }
@@ -391,11 +441,38 @@ fn frame_map(app: &mut AppState) {
         value: raster(&|c| if speed { c[1].hypot(c[2]) } else { c[0] }),
         depth: speed.then(|| raster(&|c| c[0])),
         top,
+        classes: None,
     });
 }
 
-fn load_map(run: &Run, key: MapKey, min_depth: f64) -> hs_core::HsResult<Map> {
+fn load_map(
+    run: &Run,
+    other: Option<&Path>,
+    key: MapKey,
+    min_depth: f64,
+) -> hs_core::HsResult<Map> {
+    let classes = |value, scale| Map {
+        value,
+        depth: None,
+        key: key.clone(),
+        top: 0.0,
+        classes: Some(scale),
+    };
     let field = match key.1 {
+        Kind::Hazard => {
+            let (mut value, class) = hs_post::hazard_map(run, min_depth)?;
+            for (v, c) in value.data.iter_mut().zip(class) {
+                *v = c.map_or(f32::NAN, |c| c as u8 as f32);
+            }
+            return Ok(classes(value, Scale::hazard()));
+        }
+        Kind::Difference => {
+            let other = other.ok_or_else(|| {
+                hs_core::HsError::InvalidInput("falta elegir la otra corrida".into())
+            })?;
+            let c = hs_post::compare(run, &Run::open(other)?, min_depth)?;
+            return Ok(classes(c.difference, Scale::difference()));
+        }
         Kind::MaxDepth | Kind::Depth => Field::MaxDepth,
         Kind::MaxSpeed | Kind::Speed => Field::MaxSpeed,
         Kind::MaxDepthSpeed => Field::MaxDepthSpeed,
@@ -408,6 +485,7 @@ fn load_map(run: &Run, key: MapKey, min_depth: f64) -> hs_core::HsResult<Map> {
             .transpose()?,
         key,
         top: 0.0,
+        classes: None,
     };
     Ok(with_top(m, min_depth))
 }
@@ -471,10 +549,10 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
             && let Some(terrain) = ready
             && let Some(t) = p.terrains.iter().find(|t| t.id == terrain)
         {
-            let n = p.surface_models.len();
+            let last = last_number("Modelo ", p.surface_models.iter().map(|m| &m.name));
             p.surface_models.push(SurfaceModel {
                 id: Uuid::new_v4(),
-                name: format!("Modelo {}", n + 1),
+                name: format!("Modelo {}", last + 1),
                 terrain,
                 cell_size: (t.cell_size() * 100.0).round().max(1.0) / 100.0,
                 domain: None,
@@ -493,8 +571,11 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 output_every_s: 300.0,
                 network: None,
                 network_step_s: None,
+                equations: Equations::Full,
+                coarsening: None,
+                crests: vec![],
             });
-            *sel = n;
+            *sel = p.surface_models.len() - 1;
             changed = true;
         }
     });
@@ -505,20 +586,31 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
     }
     *sel = (*sel).min(p.surface_models.len().saturating_sub(1));
     let i = *sel;
-    let mut remove = false;
+    let mut action = None;
     if let Some(mut m) = p.surface_models.get(i).cloned() {
         let before = m.clone();
         ui.separator();
-        remove = editor(ui, p, &mut m, &selected);
+        action = editor(ui, p, &mut m, &selected);
         if m != before {
             p.surface_models[i] = m;
             changed = true;
         }
     }
-    if remove {
-        p.surface_models.remove(i);
-        *sel = i.saturating_sub(1);
-        changed = true;
+    match action {
+        Some(Action::Remove) => {
+            p.surface_models.remove(i);
+            *sel = i.saturating_sub(1);
+            changed = true;
+        }
+        Some(Action::Duplicate) => {
+            let mut m = p.surface_models[i].clone();
+            m.id = Uuid::new_v4();
+            m.name += " (copia)";
+            p.surface_models.insert(i + 1, m);
+            *sel = i + 1;
+            changed = true;
+        }
+        None => {}
     }
     if changed {
         app.surface.error = None;
@@ -545,14 +637,126 @@ pub(crate) fn combo<T: PartialEq + Copy>(
         });
 }
 
-/// Devuelve si se pidió eliminar el modelo.
+/// Dónde se pueden usar celdas más grandes que la elegida.
+fn coarsening(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let mut levels = m.coarsening.map_or(0, |c| c.levels);
+            let before = levels;
+            let mut items = vec![(0, "no".to_string())];
+            items.extend((1..=Coarsening::MAX_LEVELS).map(|l| {
+                let size = m.cell_size * f64::from(1u32 << l);
+                (l, format!("hasta {} veces ({size} m)", 1 << l))
+            }));
+            combo(ui, ("coarsening", m.id), &mut levels, &items);
+            if levels != before {
+                m.coarsening = (levels > 0).then(|| Coarsening {
+                    levels,
+                    ..m.coarsening.unwrap_or_default()
+                });
+            }
+            if let Some(c) = &mut m.coarsening {
+                ui.label("donde el terreno no tiene desniveles bruscos de más de");
+                ui.add(
+                    egui::DragValue::new(&mut c.relief_m)
+                        .range(0.0..=10.0)
+                        .speed(0.01)
+                        .suffix(" m"),
+                );
+            }
+        });
+        if m.coarsening.is_some() {
+            let zones: usize = p
+                .vectors
+                .iter()
+                .map(|v| polygons(v, FeatureClass::Detail))
+                .sum();
+            ui.label(muted(format!(
+                "Aproximado: en la validación cambió el nivel máximo hasta 10 cm frente a todas \
+                 las celdas chicas. Siguen chicos el contorno, los edificios, las bocas de la red, \
+                 los cambios de material y los polígonos de clase {} ({zones}). Se calcula en la CPU.",
+                FeatureClass::Detail.label()
+            )));
+        }
+    });
+}
+
+/// Líneas de quiebre que levantan las celdas que cruzan.
+fn crests(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
+    ui.vertical(|ui| {
+        let mut any = false;
+        for v in &p.vectors {
+            let lines = || {
+                v.features.iter().filter(|f| {
+                    f.class == FeatureClass::Breakline && !matches!(f.geometry, Geometry::Point(_))
+                })
+            };
+            let n = lines().count();
+            let at = m.crests.iter().position(|c| c.layer == v.id);
+            if n == 0 && at.is_none() {
+                continue;
+            }
+            any = true;
+            let leveled = n > 0 && lines().all(|f| f.has_z);
+            ui.horizontal(|ui| {
+                let mut on = at.is_some();
+                if ui.checkbox(&mut on, format!("{} ({n})", v.name)).changed() {
+                    m.crests.retain(|c| c.layer != v.id);
+                    if on {
+                        m.crests.push(CrestLines {
+                            layer: v.id,
+                            height_m: (!leveled).then_some(0.15),
+                        });
+                    }
+                }
+                let Some(c) = m.crests.iter_mut().find(|c| c.layer == v.id) else {
+                    return;
+                };
+                let mut own = c.height_m.is_none();
+                let before = own;
+                let items = [
+                    (true, "cota de la línea"),
+                    (false, "altura sobre el terreno"),
+                ]
+                .map(|(k, t)| (k, t.to_string()));
+                combo(ui, ("crest", m.id, v.id), &mut own, &items);
+                if own != before {
+                    c.height_m = (!own).then_some(0.15);
+                }
+                if let Some(h) = &mut c.height_m {
+                    ui.add(
+                        egui::DragValue::new(h)
+                            .range(0.01..=100.0)
+                            .speed(0.01)
+                            .suffix(" m"),
+                    );
+                }
+                if own && !leveled {
+                    ui.colored_label(theme::WARN, "hay líneas sin cota");
+                }
+            });
+        }
+        ui.label(muted(if any {
+            "Ocupan una celda de ancho, sin huecos. El agua pasa por encima si supera su altura."
+        } else {
+            "No hay capas con líneas de clase Línea de quiebre."
+        }));
+    });
+}
+
+/// Qué hacer con el modelo entero.
+enum Action {
+    Remove,
+    Duplicate,
+}
+
 fn editor(
     ui: &mut egui::Ui,
     p: &Project,
     m: &mut SurfaceModel,
     selected: &[(FeatureRef, bool)],
-) -> bool {
-    let mut remove = false;
+) -> Option<Action> {
+    let mut action = None;
     let id = m.id;
     egui::Grid::new(("surface", id))
         .num_columns(2)
@@ -561,7 +765,15 @@ fn editor(
             ui.label("Nombre");
             ui.horizontal(|ui| {
                 ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut m.name));
-                remove = ui.button("Eliminar modelo").clicked();
+                let r = ui.button("Duplicar").on_hover_text(
+                    "Para probar una variante y comparar las dos corridas en Resultados.",
+                );
+                if r.clicked() {
+                    action = Some(Action::Duplicate);
+                }
+                if ui.button("Eliminar modelo").clicked() {
+                    action = Some(Action::Remove);
+                }
             });
             ui.end_row();
 
@@ -586,6 +798,10 @@ fn editor(
                     )));
                 }
             });
+            ui.end_row();
+
+            ui.label("Celdas más grandes");
+            coarsening(ui, p, m);
             ui.end_row();
 
             ui.label("Dominio");
@@ -636,6 +852,10 @@ fn editor(
             });
             ui.end_row();
 
+            ui.label("Cordones y muros");
+            crests(ui, p, m);
+            ui.end_row();
+
             ui.label("Material base");
             material_combo(ui, ("base", id), &p.materials, &mut m.default_material);
             ui.end_row();
@@ -675,6 +895,11 @@ fn editor(
                 ui.end_row();
             }
 
+            ui.label("Ecuaciones");
+            let items = [Equations::Full, Equations::LocalInertial].map(|e| (e, e.label().into()));
+            combo(ui, ("equations", id), &mut m.equations, &items);
+            ui.end_row();
+
             ui.label("Duración");
             unit_drag(ui, &mut m.duration_s, MIN, " min", 1e5, 1.0);
             ui.end_row();
@@ -712,8 +937,9 @@ fn editor(
             .clicked()
         {
             for (line, _) in selected {
+                let last = last_number("Borde ", m.boundaries.iter().map(|b| &b.name));
                 m.boundaries.push(BoundaryLine {
-                    name: format!("Borde {}", m.boundaries.len() + 1),
+                    name: format!("Borde {}", last + 1),
                     line: *line,
                     condition: BoundaryCondition::FreeFall,
                 });
@@ -737,7 +963,7 @@ fn editor(
             ui.indent("cond", |ui| condition(ui, c, false));
         }
     });
-    remove
+    action
 }
 
 fn polygons(l: &VectorLayer, class: FeatureClass) -> usize {
@@ -799,6 +1025,9 @@ fn condition(ui: &mut egui::Ui, c: &mut BoundaryCondition, inflow: bool) {
     if inflow {
         options.push(BoundaryCondition::Discharge(TimeSeries::constant(0.0)));
         options.push(BoundaryCondition::Stage(TimeSeries::constant(0.0)));
+        options.push(BoundaryCondition::Rating(RatingCurve {
+            points: vec![(0.0, 0.0), (1.0, 1.0)],
+        }));
     }
     ui.horizontal(|ui| {
         let same = |a: &BoundaryCondition, b: &BoundaryCondition| {
@@ -820,6 +1049,55 @@ fn condition(ui: &mut egui::Ui, c: &mut BoundaryCondition, inflow: bool) {
         }
         BoundaryCondition::Discharge(s) => series_editor(ui, s, "Caudal [m³/s]", 0.0),
         BoundaryCondition::Stage(s) => series_editor(ui, s, "Cota [m]", f64::NEG_INFINITY),
+        BoundaryCondition::Rating(c) => rating_editor(ui, c),
+    }
+}
+
+/// Tabla cota–caudal; mantiene las dos columnas crecientes.
+fn rating_editor(ui: &mut egui::Ui, c: &mut RatingCurve) {
+    let mut drop = None;
+    let n = c.points.len();
+    egui::Grid::new("rating").num_columns(3).show(ui, |ui| {
+        ui.label(muted("Cota del agua [m]"));
+        ui.label(muted("Caudal [m³/s]"));
+        ui.end_row();
+        for k in 0..n {
+            let before = k.checked_sub(1).map(|j| c.points[j]);
+            let after = c.points.get(k + 1).copied();
+            let (z, q) = &mut c.points[k];
+            let lo = before.map_or(f64::NEG_INFINITY, |p| p.0 + 0.001);
+            let hi = after.map_or(f64::INFINITY, |p| (p.0 - 0.001).max(lo));
+            ui.add(
+                egui::DragValue::new(z)
+                    .range(lo..=hi)
+                    .speed(0.01)
+                    .max_decimals(3),
+            );
+            if k == 0 {
+                // Empieza en la cota desde la que sale agua.
+                ui.label("0");
+            } else {
+                let lo = before.map_or(0.0, |p| p.1);
+                let hi = after.map_or(f64::INFINITY, |p| p.1.max(lo));
+                ui.add(
+                    egui::DragValue::new(q)
+                        .range(lo..=hi)
+                        .speed(0.01)
+                        .max_decimals(4),
+                );
+            }
+            if n > 2 && k > 0 && ui.button("Quitar").clicked() {
+                drop = Some(k);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = drop {
+        c.points.remove(k);
+    }
+    if ui.button("+ Punto").clicked() {
+        let (z, q) = c.points[c.points.len() - 1];
+        c.points.push((z + 0.5, q));
     }
 }
 
@@ -842,7 +1120,14 @@ pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, 
                 .map_or(1e6, |q| (q.0 / MIN - 0.01).max(lo));
             let mut t = s.points[k].0 / MIN;
             if ui
-                .add(egui::DragValue::new(&mut t).range(lo..=hi).speed(0.5))
+                .add(
+                    // Una serie importada puede venir más seguida que lo que
+                    // deja escribir la tabla: no se toca.
+                    egui::DragValue::new(&mut t)
+                        .range(lo..=hi)
+                        .clamp_existing_to_range(false)
+                        .speed(0.5),
+                )
                 .changed()
             {
                 s.points[k].0 = t * MIN;
@@ -868,7 +1153,7 @@ pub(crate) fn series_editor(ui: &mut egui::Ui, s: &mut TimeSeries, label: &str, 
     }
 }
 
-fn thousands(n: f64) -> String {
+pub(crate) fn thousands(n: f64) -> String {
     let s = format!("{n:.0}");
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -910,7 +1195,8 @@ fn start_preview(app: &mut AppState) {
 fn start_run(app: &mut AppState) {
     let Some(j) = job(app) else { return };
     app.surface.error = None;
-    let r = j.and_then(|j| {
+    let r = j.and_then(|mut j| {
+        j.processor = app.gpu.processor();
         let m = j.surface_model().map_err(|e| e.to_string())?;
         let (dir, name, model) = (new_run_dir(&j.root, m), m.name.clone(), m.clone());
         let worker = worker::spawn_surface(&j, &dir)
@@ -962,6 +1248,7 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
     if run {
         start_run(app);
     }
+    crate::gpu_ui::section(app, ui);
     let s = &mut app.surface;
     if let Some(e) = &s.error {
         ui.colored_label(theme::ERROR, e);
@@ -1013,6 +1300,18 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
             thousands(r.active as f64),
             thousands(r.blocked as f64)
         ));
+        if r.raised > 0 {
+            ui.label(format!(
+                "{} levantadas por cordones y muros",
+                thousands(r.raised as f64)
+            ));
+        }
+        if v.data.grid.blocks.is_some() {
+            ui.label(muted(format!(
+                "Con todas del tamaño más chico serían {}.",
+                thousands(r.uniform as f64)
+            )));
+        }
         for (n, f) in v.data.boundary_names.iter().zip(&r.faces) {
             ui.label(format!(
                 "{n}: {f} caras ({:.1} m)",
@@ -1049,9 +1348,7 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
     let s = &mut app.surface;
     let runs = s.runs.as_deref().unwrap_or(&[]);
     if runs.is_empty() {
-        ui.label(muted(
-            "Sin corridas. Superficie 2D > Simular. (Informes: Fase 8.)",
-        ));
+        ui.label(muted("Sin corridas. Superficie 2D > Simular."));
         return;
     }
     s.shown = s.shown.min(runs.len() - 1);
@@ -1070,6 +1367,8 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         ui.checkbox(&mut s.show_map, "Mostrar en la Vista 2D");
         ui.label("desde");
         unit_drag(ui, &mut s.min_depth, 0.01, " cm de agua", 1000.0, 0.1);
+        // Con cero, lo seco también contaría como agua.
+        s.min_depth = s.min_depth.max(1e-4);
     });
     if s.kind.is_frame() {
         ui.horizontal_wrapped(|ui| crate::playback::controls(app, ui));
@@ -1079,12 +1378,20 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let sm = &run.summary;
-    if let Some(n) = &sm.network {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut s.network_results, false, "Superficie");
-            ui.selectable_value(&mut s.network_results, true, format!("Red: {}", n.name));
-        });
-        if s.network_results {
+    ui.horizontal_wrapped(|ui| {
+        let tab = &mut app.post.tab;
+        ui.selectable_value(tab, Tab::Surface, "Superficie");
+        if let Some(n) = &sm.network {
+            ui.selectable_value(tab, Tab::Network, format!("Red: {}", n.name));
+        } else if *tab == Tab::Network {
+            *tab = Tab::Surface;
+        }
+        ui.selectable_value(tab, Tab::Sections, "Secciones");
+        ui.selectable_value(tab, Tab::Compare, "Comparación");
+        ui.selectable_value(tab, Tab::Export, "Informe y exportación");
+    });
+    match (app.post.tab, &sm.network) {
+        (Tab::Network, Some(n)) => {
             ui.separator();
             let height = ui.available_height();
             egui::ScrollArea::both()
@@ -1095,6 +1402,12 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
                 });
             return;
         }
+        (Tab::Sections | Tab::Compare | Tab::Export, _) => {
+            ui.separator();
+            crate::post_ui::panel(app, ui);
+            return;
+        }
+        _ => {}
     }
     if s.series.as_ref().is_none_or(|x| x.0 != run.dir) {
         let (h, c) = run.series().unwrap_or_default();
@@ -1313,6 +1626,10 @@ pub(crate) fn value_at(app: &AppState, p: [f64; 2]) -> Option<String> {
     }
     let (name, unit, f) = m.key.1.label();
     let v = m.wet(l as usize * r.width + c as usize, s.min_depth)?;
+    if m.key.1 == Kind::Hazard {
+        let scale = m.classes.as_ref()?;
+        return Some(scale.labels[scale.class(v) as usize].clone());
+    }
     Some(format!("{name} {:.3} {unit}", v * f))
 }
 
@@ -1375,7 +1692,10 @@ fn map_image(m: &Map, min_depth: f64) -> ColorImage {
         let q = (k / r.width / step) * w + (k % r.width) / step;
         if v > best[q] {
             best[q] = v;
-            let c = sample(&WATER, (v / m.top.max(1e-12)) as f32).map(|c| (c * 255.0) as u8);
+            let c = match &m.classes {
+                Some(s) => s.colors[s.class(v) as usize],
+                None => sample(&WATER, (v / m.top.max(1e-12)) as f32).map(|c| (c * 255.0) as u8),
+            };
             px[q] = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 225);
         }
     }
@@ -1390,6 +1710,10 @@ pub(crate) fn map_visible(app: &AppState) -> bool {
 pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::Rect) {
     let Some(m) = visible_map(app) else { return };
     let (kind, top) = (m.key.1, m.top);
+    if let Some(s) = &m.classes {
+        class_legend(painter, view, kind.label().0, s);
+        return;
+    }
     let time = app.playback.frame_time(m.key.2).filter(|_| kind.is_frame());
     let (name, unit, f) = kind.label();
     let title = match time {
@@ -1397,6 +1721,32 @@ pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::
         None => format!("{name} [{unit}]"),
     };
     scale(painter, view, title, top * f);
+}
+
+/// Una muestra de color por clase.
+fn class_legend(painter: &egui::Painter, view: egui::Rect, title: &str, s: &Scale) {
+    let font = egui::FontId::proportional(12.0);
+    let ink = Color32::from_gray(235);
+    let rows: Vec<_> = s
+        .labels
+        .iter()
+        .map(|l| painter.layout_no_wrap(l.clone(), font.clone(), ink))
+        .collect();
+    let w = rows.iter().map(|g| g.size().x + 26.0).fold(180.0, f32::max);
+    let h = 18.0 * (rows.len() + 1) as f32;
+    let at = view.left_bottom() + egui::vec2(14.0, -h - 44.0);
+    let frame = egui::Rect::from_min_size(at, egui::vec2(w, h)).expand(6.0);
+    painter.rect_filled(frame, 2.0, Color32::from_black_alpha(190));
+    painter.text(at, egui::Align2::LEFT_TOP, title, font, ink);
+    for (k, (g, c)) in rows.into_iter().zip(&s.colors).enumerate() {
+        let y = at.y + 18.0 * (k + 1) as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(at.x, y + 2.0), egui::vec2(18.0, 11.0)),
+            0.0,
+            Color32::from_rgb(c[0], c[1], c[2]),
+        );
+        painter.galley(egui::pos2(at.x + 26.0, y), g, ink);
+    }
 }
 
 /// Escala de color del agua, de cero a `top`.
@@ -1440,6 +1790,35 @@ pub(crate) fn scale(painter: &egui::Painter, view: egui::Rect, title: String, to
     }
 }
 
+/// Cuadrícula de una malla con bloques: las celdas si se distinguen; si no, el
+/// contorno de los bloques.
+fn paint_blocks(painter: &egui::Painter, xf: &MapXform, g: &Grid, line: Stroke) {
+    const APART: f64 = 7.0;
+    let view = xf.world_rect();
+    for first in (0..g.len()).step_by(hs_mesh::BLOCK) {
+        let size = g.size(first);
+        let [x, y] = g.center(first);
+        let (x0, y1) = (x - 0.5 * size, y + 0.5 * size);
+        let side = size * hs_mesh::SIDE as f64;
+        let hidden = x0 > view[2] || x0 + side < view[0] || y1 < view[1] || y1 - side > view[3];
+        if hidden || side / xf.scale < APART {
+            continue;
+        }
+        let parts = if size / xf.scale >= APART {
+            hs_mesh::SIDE
+        } else {
+            1
+        };
+        for k in 0..=parts {
+            let d = side * k as f64 / parts as f64;
+            let (a, b) = ([x0 + d, y1], [x0 + d, y1 - side]);
+            painter.line_segment([xf.to_screen(a), xf.to_screen(b)], line);
+            let (a, b) = ([x0, y1 - d], [x0 + side, y1 - d]);
+            painter.line_segment([xf.to_screen(a), xf.to_screen(b)], line);
+        }
+    }
+}
+
 /// Celdas activas teñidas, bordes en color y, de cerca, la cuadrícula.
 fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &mut Preview) {
     let g = &v.data.grid;
@@ -1448,8 +1827,8 @@ fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &m
         let (w, h) = (g.nx.div_ceil(step), g.ny.div_ceil(step));
         let px = (0..w * h)
             .map(|k| {
-                let c = (k / w * step) * g.nx + (k % w) * step;
-                if g.active[c] {
+                let c = g.cell_at((k % w * step) as i64, (k / w * step) as i64);
+                if c.is_some_and(|c| g.active[c]) {
                     Color32::TRANSPARENT
                 } else {
                     Color32::from_black_alpha(150)
@@ -1465,9 +1844,11 @@ fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &m
     let [x0, y1] = g.origin;
     let (x1, y0) = (x0 + g.nx as f64 * g.dx, y1 - g.ny as f64 * g.dx);
     image(painter, xf, tex, [x0, y0, x1, y1]);
-    if g.dx / xf.scale >= 7.0 {
+    let line = Stroke::new(1.0, Color32::from_black_alpha(90));
+    if g.blocks.is_some() {
+        paint_blocks(painter, xf, g, line);
+    } else if g.dx / xf.scale >= 7.0 {
         let b = xf.world_rect();
-        let line = Stroke::new(1.0, Color32::from_white_alpha(40));
         let range = |a: f64, b: f64, n: usize| {
             let k = |v: f64| (v / g.dx).clamp(0.0, n as f64);
             k(a).floor() as usize..=k(b).ceil() as usize

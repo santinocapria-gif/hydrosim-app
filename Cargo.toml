@@ -14,8 +14,12 @@ members = [
     "crates/hs-hydrology",
     "crates/hs-mesh",
     "crates/hs-surface",
+    "crates/hs-gpu",
     "crates/hs-coupling",
     "crates/hs-simulation",
+    "crates/hs-post",
+    "crates/hs-report",
+    "crates/hs-validation",
     "apps/desktop",
     "apps/cli",
     "apps/worker",
@@ -42,8 +46,12 @@ hs-cad = { path = "crates/hs-cad" }
 hs-hydrology = { path = "crates/hs-hydrology" }
 hs-mesh = { path = "crates/hs-mesh" }
 hs-surface = { path = "crates/hs-surface" }
+hs-gpu = { path = "crates/hs-gpu" }
 hs-coupling = { path = "crates/hs-coupling" }
 hs-simulation = { path = "crates/hs-simulation" }
+hs-post = { path = "crates/hs-post" }
+hs-report = { path = "crates/hs-report" }
+hs-validation = { path = "crates/hs-validation" }
 
 anyhow = "1"
 thiserror = "2"

@@ -6,11 +6,12 @@
 
 use crate::colormap::{HYPSOMETRIC, WATER};
 use crate::grid::{GridLayer, GridView, PARTICLES, State};
-use crate::terrain_mesh::TerrainVertex;
+use crate::tiles::{self, Terrain, Tile, View, visible};
 use crate::{LocalFrame, OrbitCamera, TerrainMesh};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use hs_core::HsResult;
+use hs_core::{HsError, HsResult};
+use std::ops::Range;
 use wgpu::util::DeviceExt;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -168,8 +169,9 @@ pub struct Scene {
     layouts: [wgpu::BindGroupLayout; 2],
     globals: wgpu::Buffer,
     pipelines: Pipelines,
-    terrain: Option<[Buffer; 2]>,
-    z_range: f32,
+    terrain_layout: wgpu::BindGroupLayout,
+    terrain: Option<Terrain>,
+    tile: Buffer,
     grid: GridLayer,
     /// La malla es la de una corrida y no la vacía.
     has_grid: bool,
@@ -233,16 +235,21 @@ fn layouts(device: &wgpu::Device, compute: bool) -> [wgpu::BindGroupLayout; 2] {
 fn pipelines(
     device: &wgpu::Device,
     groups: &[wgpu::BindGroupLayout; 2],
+    ground: &wgpu::BindGroupLayout,
     compute: bool,
 ) -> Pipelines {
     let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("scene"),
-        bind_group_layouts: &[Some(&groups[0])],
-        ..Default::default()
-    });
+    let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: groups,
+            ..Default::default()
+        })
+    };
+    let scene = layout("scene", &[Some(&groups[0])]);
+    let terrain = layout("terrain", &[Some(&groups[0]), Some(ground)]);
     let rod = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x3, 3 => Float32, 4 => Float32x4];
-    let surface = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+    let tile = wgpu::vertex_attr_array![0 => Uint32x2, 1 => Uint32, 2 => Uint32];
     let solid = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
     let particle = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2];
     let make = |vs: &str,
@@ -261,7 +268,7 @@ fn pipelines(
             .collect();
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(vs),
-            layout: Some(&layout),
+            layout: Some(if vs == "terrain_vs" { &terrain } else { &scene }),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some(vs),
@@ -300,7 +307,7 @@ fn pipelines(
         terrain: make(
             "terrain_vs",
             "terrain_fs",
-            Some((size_of::<TerrainVertex>(), PerVertex, &surface)),
+            Some((size_of::<Tile>(), Instance, &tile)),
             true,
         ),
         bed: make("bed_vs", "bed_fs", None, true),
@@ -321,11 +328,7 @@ fn pipelines(
             true,
         ),
         step: compute.then(|| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("particles"),
-                bind_group_layouts: &[Some(&groups[0]), Some(&groups[1])],
-                ..Default::default()
-            });
+            let layout = layout("particles", &[Some(&groups[0]), Some(&groups[1])]);
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("particles"),
                 layout: Some(&layout),
@@ -355,6 +358,7 @@ impl Scene {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let compute = device.limits().max_compute_invocations_per_workgroup >= 64;
         let layouts = layouts(device, compute);
+        let terrain_layout = tiles::layout(device);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene globals"),
             size: size_of::<Globals>() as u64,
@@ -362,9 +366,11 @@ impl Scene {
             mapped_at_creation: false,
         });
         Self {
-            pipelines: pipelines(device, &layouts, compute),
+            pipelines: pipelines(device, &layouts, &terrain_layout, compute),
+            terrain_layout,
             terrain: None,
-            z_range: 1.0,
+            tile: Buffer::new(device, &tiles::indices(), wgpu::BufferUsages::INDEX)
+                .expect("mosaico con índices"),
             grid: GridLayer::empty(device, queue, &globals, [&layouts[0], &layouts[1]]),
             has_grid: false,
             chunk: Buffer::new(device, &chunk_indices(), wgpu::BufferUsages::INDEX)
@@ -378,15 +384,25 @@ impl Scene {
         }
     }
 
-    pub fn set_terrain(&mut self, device: &wgpu::Device, mesh: &TerrainMesh) {
-        self.terrain = Buffer::new(device, &mesh.vertices, wgpu::BufferUsages::VERTEX)
-            .zip(Buffer::new(
-                device,
-                &mesh.indices,
-                wgpu::BufferUsages::INDEX,
-            ))
-            .map(|(v, i)| [v, i]);
-        self.z_range = mesh.z_range as f32;
+    /// Puntos por lado que admite la placa en una textura.
+    pub fn max_side(device: &wgpu::Device) -> usize {
+        device.limits().max_texture_dimension_2d as usize
+    }
+
+    pub fn set_terrain(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &TerrainMesh,
+    ) -> HsResult<()> {
+        let max = Self::max_side(device);
+        if mesh.size[0].max(mesh.size[1]) > max {
+            return Err(HsError::InvalidInput(format!(
+                "el terreno supera los {max} puntos por lado que admite la placa"
+            )));
+        }
+        self.terrain = Some(Terrain::new(device, queue, &self.terrain_layout, mesh));
+        Ok(())
     }
 
     /// Malla de la corrida que se muestra; `None` la quita.
@@ -469,6 +485,19 @@ impl Scene {
         let stride = self.vector_stride(camera, size.1);
         let globals = self.globals_for(size, camera, style, elapsed, stride);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        let ex = style.vertical_exaggeration.max(0.01);
+        let [x, y, up, pixel] = globals.eye;
+        let view = |z: [f32; 2]| View {
+            eye: Vec3::new(x, y, up),
+            view_proj: glam::Mat4::from_cols_array_2d(&globals.view_proj),
+            pixel,
+            z: z.map(|z| z * ex),
+        };
+        let tiles = self
+            .terrain
+            .as_mut()
+            .map(|t| t.prepare(device, queue, &view([0.0, t.z_range])));
+        let chunks = self.visible_chunks(&view(self.grid.z_range()));
 
         let mut enc = device.create_command_encoder(&Default::default());
         let group = self.grid.group();
@@ -486,26 +515,30 @@ impl Scene {
             let clear = wgpu::Color { r, g, b, a: 1.0 };
             let mut pass = target.pass(&mut enc, wgpu::LoadOp::Clear(clear));
             pass.set_bind_group(0, group, &[]);
-            if let Some([v, i]) = &self.terrain {
+            if let Some((t, n)) = self.terrain.as_ref().zip(tiles) {
                 pass.set_pipeline(&p.terrain);
-                pass.set_vertex_buffer(0, v.data.slice(..));
-                pass.set_index_buffer(i.data.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..i.count, 0, 0..1);
+                pass.set_bind_group(1, &t.group, &[]);
+                pass.set_vertex_buffer(0, t.tiles.slice(..));
+                pass.set_index_buffer(self.tile.data.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..self.tile.count, 0, 0..n);
             }
             if let Some(b) = self.solids.as_ref().filter(|_| style.buildings) {
                 pass.set_pipeline(&p.solids);
                 pass.set_vertex_buffer(0, b.data.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
-            let chunks = self.grid.nx.div_ceil(CHUNK) * self.grid.ny.div_ceil(CHUNK);
             pass.set_index_buffer(self.chunk.data.slice(..), wgpu::IndexFormat::Uint16);
             if self.has_grid && style.bed {
                 pass.set_pipeline(&p.bed);
-                pass.draw_indexed(0..self.chunk.count, 0, 0..chunks);
+                for k in &chunks {
+                    pass.draw_indexed(0..self.chunk.count, 0, k.clone());
+                }
             }
             if water {
                 pass.set_pipeline(&p.water);
-                pass.draw_indexed(0..self.chunk.count, 0, 0..chunks);
+                for k in &chunks {
+                    pass.draw_indexed(0..self.chunk.count, 0, k.clone());
+                }
             }
             if let Some(b) = self.lines.as_ref().filter(|_| style.lines) {
                 pass.set_pipeline(&p.lines);
@@ -533,6 +566,27 @@ impl Scene {
         }
         queue.submit([enc.finish()]);
         (&target.view, recreated)
+    }
+
+    /// Bloques de la malla que pueden verse, en tramos corridos.
+    fn visible_chunks(&self, v: &View) -> Vec<Range<u32>> {
+        let g = &self.grid;
+        let cols = g.nx.div_ceil(CHUNK);
+        let mut out: Vec<Range<u32>> = Vec::new();
+        for k in 0..cols * g.ny.div_ceil(CHUNK) {
+            let (i, j) = (k % cols * CHUNK, k / cols * CHUNK);
+            let x = [i, (i + CHUNK).min(g.nx)].map(|i| g.corner[0] + i as f32 * g.dx);
+            let y = [(j + CHUNK).min(g.ny), j].map(|j| g.corner[1] - j as f32 * g.dx);
+            let lo = Vec3::new(x[0], y[0], v.z[0]);
+            if !visible(&v.view_proj, lo, Vec3::new(x[1], y[1], v.z[1])) {
+                continue;
+            }
+            match out.last_mut() {
+                Some(r) if r.end == k => r.end += 1,
+                _ => out.push(k..k + 1),
+            }
+        }
+        out
     }
 
     /// Celdas entre flechas para que queden a unos 26 píxeles.
@@ -578,7 +632,12 @@ impl Scene {
                 .to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, cam.pixel_size(h)],
             light: [light.x, light.y, light.z, 0.0],
-            view: [ex, self.z_range, s.contour_interval.max(0.0), PARTICLE_LIFE],
+            view: [
+                ex,
+                self.terrain.as_ref().map_or(1.0, |t| t.z_range),
+                s.contour_interval.max(0.0),
+                PARTICLE_LIFE,
+            ],
             grid: [g.corner[0], g.corner[1], g.dx, top],
             cells: [g.nx, g.ny, stride, flags],
             // Nunca se dibuja una celda seca, cualquiera sea el umbral.
@@ -594,9 +653,54 @@ impl Scene {
         }
     }
 
-    /// Textura de color actual (pruebas y exportación de imágenes).
-    pub fn color_texture(&self) -> Option<&wgpu::Texture> {
-        self.target.as_ref().map(|t| &t.color)
+    /// Última imagen dibujada, RGBA sin relleno entre filas. Espera a la placa.
+    pub fn read_pixels(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> HsResult<([u32; 2], Vec<u8>)> {
+        let fail = |e: &dyn std::fmt::Display| HsError::Engine(format!("lectura de imagen: {e}"));
+        let t = self
+            .target
+            .as_ref()
+            .ok_or_else(|| fail(&"no hay nada dibujado"))?;
+        let (w, h) = t.size;
+        // wgpu exige filas múltiplo de 256 bytes.
+        let row = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene readback"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            t.color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            t.color.size(),
+        );
+        queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r)));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| fail(&e))?;
+        rx.recv().map_err(|e| fail(&e))?.map_err(|e| fail(&e))?;
+        let data = buffer.slice(..).get_mapped_range().map_err(|e| fail(&e))?;
+        let mut out = Vec::with_capacity(4 * w as usize * h as usize);
+        for r in data.chunks_exact(row as usize) {
+            out.extend_from_slice(&r[..4 * w as usize]);
+        }
+        Ok(([w, h], out))
     }
 }
 
