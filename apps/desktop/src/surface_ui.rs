@@ -660,8 +660,9 @@ fn coarsening(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
                 .map(|v| polygons(v, FeatureClass::Detail))
                 .sum();
             ui.label(muted(format!(
-                "Siguen finos el contorno, los edificios, las bocas de la red, los cambios de \
-                 material y los polígonos de clase {} ({zones}). Se calcula en la CPU.",
+                "Aproximado: en la validación cambió el nivel máximo hasta 10 cm frente a todas \
+                 las celdas chicas. Siguen chicos el contorno, los edificios, las bocas de la red, \
+                 los cambios de material y los polígonos de clase {} ({zones}). Se calcula en la CPU.",
                 FeatureClass::Detail.label()
             )));
         }

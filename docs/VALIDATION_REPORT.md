@@ -45,10 +45,20 @@ cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.
 
 Los límites se fijaron antes de correr cada caso. Las excepciones están dichas en el caso.
 
-**El caso que no cumple.** En el punto 6 de EA 5, HYDROSIM se aparta del grupo 13,2 cm y el motor más
-apartado, 13,1 cm. El nivel máximo y la llegada sí caen dentro del rango de los otros. En ese
-valle angosto el máximo varía hasta 8 cm entre celdas de 50, 25 y 12,5 m (ver el estudio de tamaño de
-celda): los 0,1 cm que faltan son mucho menos de lo que pesa la malla. El límite no se aflojó.
+**Los casos que no cumplen.**
+
+- *EA 5.* En el punto 6, HYDROSIM se aparta del grupo 13,2 cm y el motor más apartado, 13,1 cm. El nivel máximo
+  y la llegada sí caen dentro del rango de los otros. En ese valle angosto el máximo varía hasta 8 cm entre
+  celdas de 50, 25 y 12,5 m (ver el estudio de tamaño de celda): los 0,1 cm que faltan son mucho menos de lo
+  que pesa la malla. El límite no se aflojó.
+- *Ecuación inercial local.* Coincide con LISFLOOD-FP, que resuelve lo mismo, pero no con las ecuaciones
+  completas en todos los puntos: hasta 3 cm en EA 2. Es la aproximación, no un defecto del cálculo. Por eso no
+  es la opción por defecto y cada resultado lo avisa.
+- *Celdas más grandes.* El criterio pedía el mismo nivel que con todas las celdas chicas, y no se logra: cambia hasta
+  5 cm en EA 2 y 10 cm en EA 5. La causa es el error propio de una celda grande y no el cambio de tamaño, que
+  en las soluciones exactas no agrega error; salvo en un punto de EA 4, el resultado queda más cerca del de
+  celdas chicas que el de una malla toda gruesa. Es una opción para tantear: el resultado final conviene
+  hacerlo con todas las celdas chicas.
 
 ## Qué puede y qué no puede cada motor
 
@@ -63,7 +73,9 @@ celda): los 0,1 cm que faltan son mucho menos de lo que pesa la malla. El límit
 | Lámina delgada en ladera | Validado | Lámina, onda cinemática (`hs-surface`) |
 | Inundación lenta de una llanura y llenado de bajos | Coincide con cuatro motores | EA 1, EA 2, EA 4 |
 | Crecida rápida en un valle | Coincide con cuatro motores en 6 de 7 puntos | EA 5 |
-| Flujo lento con la ecuación inercial local | Coincide con LISFLOOD-FP y con las completas | Ecuación inercial local |
+| Flujo lento con la ecuación inercial local | Aproximado: coincide con LISFLOOD-FP; con las completas, hasta 3 cm de diferencia en EA 2 | Ecuación inercial local |
+| Celdas de distinto tamaño en una misma malla | Aproximado: hasta 10 cm frente a todas chicas | Celdas más grandes |
+| Cálculo en la placa de video | Concuerda con la CPU en un emulador; sin medir en una placa | `--gpu` (abajo) |
 | Trepada de una ola sobre una costa irregular | Contrastado con laboratorio | Monai |
 | Calle inundada entre casas | Contrastado con marcas de una crecida | Merewether |
 
@@ -77,6 +89,7 @@ Límites:
   al pie de una caída, contra una pared que recibe un chorro ni sobre un vertedero de cresta aguda.
 - **Curva nivel-caudal** como borde: el caudal sale como dice la curva (probado en `hs-surface`). Que la curva
   represente la obra es responsabilidad de quien la carga.
+- **Placa de video**: la GPU_NOTE
 - **Ecuación inercial local**: es una opción aproximada. Sirve para llanuras con flujo lento (EA 2 y EA 4). No
   representa resaltos ni régimen supercrítico: el programa avisa cuando los hay.
 

@@ -120,6 +120,16 @@ cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.
 | `hs-project` | leer un proyecto abierto no toca su bloqueo ni su recuperación | La CLI no hace perder datos |
 | `apps/cli` | recorrido completo: correr, listar, informe, CSV, comparación | |
 
+## Cobertura agregada en Fase 9
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-gpu` | mismo caso que en la CPU, volumen exacto, bordes, red, máximos | La placa de video calcula lo mismo |
+| Bloques (`hs-mesh`, `hs-surface`) | tamaños contiguos a lo sumo al doble, zonas que quedan finas, bloques iguales = malla uniforme, lago en reposo, flujo uniforme, volumen, refinar parte del dominio | Los cambios de tamaño no agregan agua ni la mueven |
+| `hs-render` terreno | los niveles vecinos coinciden en su borde, sin grietas en 16 vistas, una torre de una celda se ve de cerca, vacíos sin dato | De lejos se simplifica, de cerca no |
+| `apps/cli/tests/workspace.rs` | licencias de todo lo enlazado en Windows; el cálculo no depende de la visualización ni al revés | Reglas de `LICENSE_AUDIT` y `ARCHITECTURE` |
+
+Los tests de placa de video usan el emulador si no hay otra, y se omiten si no hay ninguno.
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
 - Solvers: no se declara validada una capacidad que no tenga un caso en `docs/VALIDATION_REPORT.md`.

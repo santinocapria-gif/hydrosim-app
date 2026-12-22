@@ -2,7 +2,7 @@
 
 Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drenaje pluvial, escurrimiento superficial e inundaciones. Windows 10/11, ejecución 100 % local.
 
-> Estado: **Fase 8 — Postproceso** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El [informe de validación](docs/VALIDATION_REPORT.md) dice qué situaciones están respaldadas y cuáles no: leerlo antes de usar un resultado.
+> Estado: **Fase 9 — Optimización** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El [informe de validación](docs/VALIDATION_REPORT.md) dice qué situaciones están respaldadas y cuáles no: leerlo antes de usar un resultado.
 
 ## Qué funciona hoy
 - Aplicación de escritorio con paneles acoplables (proyecto, capas, vistas, propiedades, simulación, registro).
@@ -13,8 +13,9 @@ Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drena
 - Simulación 2D de aguas someras con lluvia, infiltración, edificios y bordes; mapas de tirante y velocidad, caudales y balance de volumen.
 - Red de drenaje editable (cámaras, sumideros, conductos, vertederos, bombas, descargas), importación y exportación `.inp`, y simulación conjunta con la superficie.
 - Resultados en 3D: agua por tirante o velocidad, flechas, partículas, red enterrada con su llenado y edificios. Línea de tiempo con reproducción, consulta en un punto y corrida en vivo.
-- Batería de validación con 20 casos (`hydrosim-validate`).
+- Batería de validación con 22 casos (`hydrosim-validate`).
 - Informe PDF, tablas CSV, video (MP4 con [ffmpeg](https://ffmpeg.org) instalado, o imágenes), perfiles y caudales por sección, comparación de corridas y mapa de peligrosidad.
+- Cálculo en la placa de video, si en esa computadora resulta al menos 5 veces más rápido y da lo mismo; celdas más grandes donde el terreno es parejo (aproximado).
 - CLI `hydrosim` para uso sin interfaz.
 
 ## Compilar (Windows)

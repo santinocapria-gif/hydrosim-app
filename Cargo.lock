@@ -2089,6 +2089,7 @@ dependencies = [
  "hs-report",
  "hs-simulation",
  "hs-terrain",
+ "serde_json",
  "tempfile",
  "uuid",
 ]

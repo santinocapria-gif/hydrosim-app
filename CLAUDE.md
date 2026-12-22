@@ -34,7 +34,7 @@ Las decisiones viven en `docs/` — **no** en la memoria de la conversación.
 - `crates/hs-terrain/src/hydro.rs` análisis topográfico (D8, depresiones, cuencas): no es hidráulica
 - `crates/hs-hydrology` tormentas, infiltración (= SWMM), lluvia neta sin tránsito
 - `crates/hs-coupling` superficie 2D + red en una corrida (bocas, ubicación, balance conjunto)
-- `crates/hs-mesh` malla cartesiana · `crates/hs-surface` solver 2D · `crates/hs-simulation` corrida, resultados y protocolo del worker
+- `crates/hs-mesh` malla cartesiana y bloques 2:1 (`blocks.rs`) · `crates/hs-surface` solver 2D · `crates/hs-gpu` sus pasos en la placa de video (mismo esquema: cambiar los dos juntos) · `crates/hs-simulation` corrida, resultados y protocolo del worker
 - `crates/hs-validation` batería de validación (`hydrosim-validate`) · `validation/` sus datos y licencias
 - `crates/hs-vector` geometría, snapping, deshacer · `crates/hs-cad` DXF/DWG (acadrust)
 - `crates/hs-simulation/src/frames.rs` lectura de instantes para el visor · `apps/desktop/src/playback.rs` reloj de reproducción · `view3d.rs` escena 3D

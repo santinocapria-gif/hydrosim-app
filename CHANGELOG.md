@@ -1,5 +1,25 @@
 # Changelog
 
+## [Sin publicar] — Fase 9: Optimización
+### Agregado
+- Cálculo en la placa de video. La app no lo supone: «Probar la placa de video» lo compara con la CPU en esa computadora y sólo lo habilita si es al menos 5 veces más rápido y da lo mismo. `hydrosim gpu` hace la prueba sin interfaz.
+- Celdas más grandes (hasta 8 veces) donde el terreno es parejo, optativas por modelo, y clase «Zona de detalle» para los polígonos que deben quedar finos.
+- Vista 3D: el terreno se ve con todo el detalle del DEM de cerca, hasta 8192 puntos por lado.
+- `hydrosim-validate`: caso `bloques` y opción `--gpu`.
+- Control automático de licencias y de capas en `cargo test`.
+
+### Cambiado
+- El solver no recorre el terreno seco: mismo resultado, menos tiempo. Usa menos memoria: 9 millones de celdas entran en 3,4 GB.
+- Los proyectos guardados pasan a la versión 7: una versión anterior de HYDROSIM avisa que no los puede abrir.
+
+### Corregido
+- Celdas de borde: con un solo vecino, una película de agua cuesta arriba cambiaba el flujo de golpe. Los resultados cerca del contorno cambian apenas.
+- Ecuación inercial: oscilaba con pasos largos; ahora usa un número de Courant de 0,6.
+
+### Limitaciones conocidas
+- **La placa de video no se probó en una real**: el entorno de desarrollo sólo tiene un emulador.
+- Las celdas más grandes son una aproximación: en la validación el nivel máximo cambió hasta 10 cm. No se combinan con la ecuación inercial ni con la placa de video.
+
 ## [Sin publicar] — Fase 8: Postproceso
 ### Agregado
 - Informe PDF de una corrida: resumen, balance, advertencias, mapas de tirante, velocidad y peligrosidad, edificios alcanzados, secciones, red y comparación opcional con otra corrida. El mismo informe sale igual, byte a byte.

@@ -25,6 +25,10 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 ## ADR-005 Malla estructurada cartesiana primero
 - **Razones**: simplicidad, coalescencia de memoria en GPU, rasterización directa de DEM y obstáculos, verificación sencilla.
 - **Evolución**: bloques anidados 2:1; no estructurada sólo con benchmark que muestre ventaja.
+- **Bloques 2:1, implementados (Fase 9)**: grupos de 4 × 4 celdas que pueden ser 2, 4 u 8 veces más grandes. Son fijos durante la corrida. Se agrandan sólo donde el desnivel que no sigue un plano es menor que el admitido y no hay contorno, edificio, cambio de material, boca de la red ni polígono «Zona de detalle». Entre vecinos, incluso en diagonal, el tamaño cambia a lo sumo al doble.
+  - Con grupos de 8 × 8 los márgenes ocupaban casi todo el dominio; con 4 × 4, EA 4 pasa a usar el 18 % de las celdas.
+  - El mismo esquema numérico en todas las caras: con todos los bloques finos el resultado es idéntico bit a bit al de la malla uniforme. El volumen cierra al redondeo y el lago en reposo queda quieto a través de los cambios de tamaño.
+  - **Es una aproximación optativa**: una celda grande tiene más error de truncamiento. El caso `bloques` del informe de validación mide cuánto. No se combina con la ecuación inercial ni con la placa de video.
 
 ## ADR-006 GUI: egui + eframe + egui_dock
 - **Razones**: Rust puro, MIT/Apache, docking maduro, comparte dispositivo wgpu con el viewport 3D (sin copias), iteración rápida con Claude Code, precedente en visualización científica (Rerun).
@@ -39,6 +43,12 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Razones**: portable, sin toolkit CUDA, mismo contexto que el render.
 - **Criterio de activación**: benchmark reproducible ≥5× vs CPU en ≥1 M celdas y concordancia con f64 en toda la batería de validación.
 - **Plan B**: CUDA vía `cudarc` si wgpu no alcanza el objetivo.
+- **Implementado (Fase 9, `hs-gpu`)**: el mismo esquema de segundo orden, en f32. La lluvia, la infiltración, la red y el balance siguen en la CPU en f64.
+  - El agua de cada celda se guarda en unidades enteras y cada cara resta de un lado lo que suma del otro: el volumen no se pierde por redondeo.
+  - Las cotas se guardan sobre un nivel de referencia, en metros enteros más un resto: así f32 no las redondea.
+  - Los pasos se envían en tandas de unos 0,1 s: Windows corta las que pasan de 2 s.
+- **Activación**: la app no la supone. «Probar la placa» mide las dos rutas en la computadora del usuario con 62 500 y con 1 millón de celdas, y sólo queda habilitada si alcanza 5× con 1 millón y los resultados concuerdan. `hydrosim gpu` hace lo mismo sin interfaz.
+- **Estado del criterio**: la concordancia se comprobó con la batería sobre un emulador (`hydrosim-validate --gpu`; ver el informe de validación). **La velocidad en una placa real no está medida**: el entorno de desarrollo no tiene.
 
 ## ADR-009 GIS: GDAL + PROJ
 - **Razones**: estándar de facto, MIT, soporta GeoTIFF/SHP/GPKG/DXF y todos los CRS argentinos.

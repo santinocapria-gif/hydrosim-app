@@ -7,7 +7,7 @@ Estado: **aprobada** (2026-12-20). Cada sección dice qué quedó distinto al im
 2. **Proceso separado para simular**: la simulación corre en `hydrosim-worker` (proceso hijo). Un crash numérico o de SWMM no tumba la app ni el proyecto. Además, SWMM es de instancia única por proceso [V].
 3. **Ruta CPU f64 = referencia**; GPU es una aceleración opcional que debe reproducir la referencia dentro de tolerancia.
 4. **Balance de masa como ciudadano de primera clase**: cada fuente/sumidero de agua pasa por un `MassLedger` en f64.
-5. **Grafo de dependencias acíclico y en capas** (verificado en CI con `cargo-deny`/script de capas).
+5. **Grafo de dependencias acíclico y en capas** (verificado en `cargo test`: `apps/cli/tests/workspace.rs`).
 6. **Headless primero**: todo flujo de cálculo se puede ejecutar por CLI (`hydrosim-cli`) para tests, validación y benchmarks reproducibles.
 
 ## 2. Estructura del repositorio
@@ -29,7 +29,7 @@ hydrosim/
 │  ├─ hs-project/       # persistencia: SQLite + migraciones de esquema, autosave, backups, bloqueo
 │  ├─ hs-hydrology/     # lluvia (IDF, hietogramas), infiltración (Horton, GA, CN, constante), abstracciones
 │  ├─ hs-surface/       # solver 2D: etapa1 (estático), inercial local, SWE HLLC (CPU f64)
-│  ├─ hs-gpu/           # contexto wgpu compartido + kernels compute del solver y postproceso
+│  ├─ hs-gpu/           # pasos hidráulicos del solver en la placa de video (wgpu compute)
 │  ├─ swmm-sys/         # FFI cruda a SWMM 5.2.4 vendorizado (cc build)
 │  ├─ hs-network/       # API segura sobre swmm-sys + escritor .inp desde hs-model
 │  ├─ hs-coupling/      # intercambio 1D/2D (vertedero/orificio, limitadores, sincronización)
@@ -94,14 +94,17 @@ graph TD
   worker --> sim
   cli --> sim & val & report & proj
   ui --> model & post & res
-  render --> res & mesh & terr & gpu
+  render --> gis
   report --> post
   val --> post
   sim --> coup & surf & net & hyd & res & proj
   post --> res & model
   val --> sim & post
   coup --> surf & net
-  surf --> hyd & mesh & gpu
+  surf --> hyd & mesh
+  gpu --> surf
+  sim --> gpu
+  val --> gpu
   net --> swmm & model
   hyd --> model
   proj --> model & res & terr
@@ -112,10 +115,9 @@ graph TD
   gis --> core
   geo --> core
   res --> core
-  gpu --> core
 ```
 
-Reglas: `hs-render` nunca importa `hs-surface`/`hs-network`; `hs-surface` nunca importa `hs-render`/`hs-ui`. `hs-gpu` ofrece contexto y kernels; el solver lo usa vía trait `SurfaceBackend`.
+Reglas: `hs-render` nunca importa `hs-surface`/`hs-network`; `hs-surface` nunca importa `hs-render`/`hs-ui`. `hs-surface` no conoce a `hs-gpu`: define el trait `accel::Accelerator` y quien arma la corrida le pasa el dispositivo.
 
 ## 4. Separación de datos
 
@@ -161,6 +163,12 @@ Estado (Fase 4): implementado en CPU f64, con estas diferencias respecto del dis
 - **Curva nivel–caudal** como borde de salida: el nivel es el promedio de las celdas mojadas del borde y el caudal se reparte según el tirante de cada una. Sobre el último punto rige el último caudal, con aviso.
 - Validación: `docs/VALIDATION_REPORT.md`.
 
+Estado (Fase 9):
+- **Lo seco no se recorre**: cada fila guarda el tramo con agua y sus vecinas, y los pasos sólo pasan por ahí. El resultado es idéntico bit a bit.
+- **Celdas de borde con un solo vecino**: la reconstrucción pesa la pendiente por cuán mojado está ese vecino. Antes, una película de agua cuesta arriba cambiaba el flujo de golpe al cruzar `h_dry`.
+- **Placa de video** (`hs-gpu`, ADR-008): optativa, sólo con las ecuaciones completas de segundo orden y malla uniforme. La CPU en f64 es la referencia.
+- Limitación de f32: una película de menos de unos 0,04 mm puede no avanzar en la placa, porque su cambio por paso es menor que la unidad de volumen. El agua no se pierde.
+
 ### 5.3 Solver intermedio opcional — inercial local (Bates 2010)
 Para dominios rurales grandes y flujo lento. Advertencia automática cuando Fr > 0.5 o pendientes fuertes.
 
@@ -172,6 +180,8 @@ Estado: implementado (`hs-surface/src/inertial.rs`), con el promedio espacial de
 - Refinamiento local: **bloques anidados 2:1** (block-structured AMR estático) en Fase 9 [I]; no estructurada triangular sólo si los benchmarks lo justifican [I].
 
 Estado (Fase 4): cartesiana uniforme con cota **promedio** por celda, y aviso si la celda es menor que la del DEM. Pendientes: cordones por línea de quiebre y aviso de celda gruesa frente al ancho de calle.
+
+Estado (Fase 9): bloques 2:1 fijos (ADR-005), optativos por modelo. `hs_mesh::Blocks` ubica cada grupo de 4 × 4 celdas; `Grid::len()` cuenta sólo las celdas que existen, y su posición y tamaño salen de `center(c)` y `size(c)`. Los resultados se guardan en el ráster de la malla fina: una celda grande ocupa varios píxeles iguales.
 
 ## 6. Acoplamiento 1D/2D
 
@@ -216,7 +226,8 @@ Estado (Fases 4 y 5): `hs-simulation` incluye preparación, corrida, resultados 
 Vista en vivo (Fase 6): el worker avisa cuántos instantes guardó (`Progress::saved`) recién cuando sus archivos están completos, y la interfaz los lee del disco. No hizo falta memoria compartida.
 
 ## 9. Visualización 3D (hs-render)
-- Terreno: malla de hasta 1024 vértices por lado, exageración vertical uniforme, sombreado. Dentro del modelo se ve el fondo por celda que usó el cálculo. Tiles con LOD (quadtree): pendientes, Fase 9.
+- Terreno: mosaicos de 64 × 64 celdas en un árbol cuaternario (`tiles.rs`). Cerca de la cámara se usa cada celda del DEM; de lejos, una de cada 2, 4, 8…, siempre que la separación en pantalla no pase de 3 píxeles. La transición entre niveles es continua y no deja grietas. Hasta 8192 puntos por lado; un DEM más grande se submuestrea y la vista lo avisa.
+- Dentro del modelo se ve el fondo por celda que usó el cálculo, siempre completo. Los bloques de 128 × 128 celdas que quedan fuera de la pantalla no se dibujan.
 - Agua, vectores y partículas: ADR-018.
 - Red: tubos con el llenado medio según el nivel en sus extremos (libre, > 80 %, en carga), cámaras con su nivel. Se ve a través del terreno.
 - Restricción: el render no suaviza valores, no extrapola ni inventa agua donde el solver tiene h ≤ umbral.
