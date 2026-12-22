@@ -156,6 +156,7 @@ pub(crate) struct HydroUi {
     min_area_ha: f64,
     show_depressions: bool,
     show_streams: bool,
+    show_spread: bool,
     show_basins: bool,
     /// Textura y el umbral de cauce con que se generó.
     tex: Option<(TextureHandle, f64)>,
@@ -177,6 +178,7 @@ impl Default for HydroUi {
             min_area_ha: 1.0,
             show_depressions: true,
             show_streams: true,
+            show_spread: false,
             show_basins: true,
             tex: None,
             dt_s: 60.0,
@@ -1139,6 +1141,12 @@ fn terrain(app: &mut AppState, ui: &mut egui::Ui) {
     redraw |= ui
         .checkbox(&mut h.show_streams, "Líneas de drenaje (D8)")
         .changed();
+    redraw |= ui
+        .checkbox(
+            &mut h.show_spread,
+            "Área que aporta a cada celda (D∞, escala logarítmica)",
+        )
+        .changed();
     ui.checkbox(&mut h.show_basins, "Límites de cuenca");
     ui.horizontal(|ui| {
         ui.label("Área mínima de aporte");
@@ -1314,9 +1322,13 @@ pub(crate) fn paint_overlay(
         return;
     };
     let mut shown = false;
-    if h.show_depressions || h.show_streams {
+    if h.show_depressions || h.show_streams || h.show_spread {
         if h.tex.as_ref().is_none_or(|t| t.1 != h.min_area_ha) {
-            let img = overlay_image(a, h.show_depressions, h.show_streams, h.min_area_ha * 1e4);
+            let img = overlay_image(
+                a,
+                [h.show_depressions, h.show_streams, h.show_spread],
+                h.min_area_ha * 1e4,
+            );
             h.tex = Some((
                 ctx.load_texture("hydro_overlay", img, TextureOptions::NEAREST),
                 h.min_area_ha,
@@ -1374,7 +1386,11 @@ pub(crate) fn paint_overlay(
     }
 }
 
-fn overlay_image(a: &Analysis, depressions: bool, streams: bool, min_area_m2: f64) -> ColorImage {
+fn overlay_image(
+    a: &Analysis,
+    [depressions, streams, spread]: [bool; 3],
+    min_area_m2: f64,
+) -> ColorImage {
     let (r, f) = (&a.raster, &a.flow);
     let step = r.width.max(r.height).div_ceil(MAX_TEX).max(1);
     let (w, h) = (r.width.div_ceil(step), r.height.div_ceil(step));
@@ -1388,6 +1404,7 @@ fn overlay_image(a: &Analysis, depressions: bool, streams: bool, min_area_m2: f6
     // Máximo por bloque: al submuestrear no se cortan los cauces.
     let mut depth = vec![0f32; w * h];
     let mut acc = vec![0u32; w * h];
+    let mut area = vec![0f32; w * h];
     for (c, z) in r.data.iter().enumerate() {
         if z.is_nan() {
             continue;
@@ -1395,16 +1412,22 @@ fn overlay_image(a: &Analysis, depressions: bool, streams: bool, min_area_m2: f6
         let k = (c / r.width / step) * w + (c % r.width) / step;
         depth[k] = depth[k].max(f.filled[c] - z);
         acc[k] = acc[k].max(f.accumulation[c]);
+        area[k] = area[k].max(f.spread[c]);
     }
+    let most = area.iter().fold(2f32, |a, b| a.max(*b)).ln();
     let pixels = depth
         .iter()
         .zip(&acc)
-        .map(|(d, n)| {
+        .zip(&area)
+        .map(|((d, n), a)| {
             if streams && *n as f64 >= min_cells {
                 Color32::from_rgb(40, 200, 235)
             } else if depressions && *d > 0.0 {
                 let t = (*d as f64 / deepest).sqrt();
                 Color32::from_rgba_unmultiplied(20, 50, 160, (70.0 + 170.0 * t) as u8)
+            } else if spread && *a > 0.0 {
+                let t = a.ln() / most;
+                Color32::from_rgba_unmultiplied(40, 160, 215, (230.0 * t) as u8)
             } else {
                 Color32::TRANSPARENT
             }
