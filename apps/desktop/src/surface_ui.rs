@@ -14,7 +14,8 @@ use hs_gis::Raster;
 use hs_mesh::Side;
 use hs_model::Project;
 use hs_model::surface::{
-    BoundaryCondition, BoundaryLine, FeatureRef, MaterialZone, SurfaceModel, TimeSeries,
+    BoundaryCondition, BoundaryLine, Equations, FeatureRef, MaterialZone, RatingCurve,
+    SurfaceModel, TimeSeries,
 };
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_render::colormap::{WATER, sample};
@@ -493,6 +494,7 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 output_every_s: 300.0,
                 network: None,
                 network_step_s: None,
+                equations: Equations::Full,
             });
             *sel = n;
             changed = true;
@@ -675,6 +677,11 @@ fn editor(
                 ui.end_row();
             }
 
+            ui.label("Ecuaciones");
+            let items = [Equations::Full, Equations::LocalInertial].map(|e| (e, e.label().into()));
+            combo(ui, ("equations", id), &mut m.equations, &items);
+            ui.end_row();
+
             ui.label("Duración");
             unit_drag(ui, &mut m.duration_s, MIN, " min", 1e5, 1.0);
             ui.end_row();
@@ -799,6 +806,9 @@ fn condition(ui: &mut egui::Ui, c: &mut BoundaryCondition, inflow: bool) {
     if inflow {
         options.push(BoundaryCondition::Discharge(TimeSeries::constant(0.0)));
         options.push(BoundaryCondition::Stage(TimeSeries::constant(0.0)));
+        options.push(BoundaryCondition::Rating(RatingCurve {
+            points: vec![(0.0, 0.0), (1.0, 1.0)],
+        }));
     }
     ui.horizontal(|ui| {
         let same = |a: &BoundaryCondition, b: &BoundaryCondition| {
@@ -820,6 +830,55 @@ fn condition(ui: &mut egui::Ui, c: &mut BoundaryCondition, inflow: bool) {
         }
         BoundaryCondition::Discharge(s) => series_editor(ui, s, "Caudal [m³/s]", 0.0),
         BoundaryCondition::Stage(s) => series_editor(ui, s, "Cota [m]", f64::NEG_INFINITY),
+        BoundaryCondition::Rating(c) => rating_editor(ui, c),
+    }
+}
+
+/// Tabla cota–caudal; mantiene las dos columnas crecientes.
+fn rating_editor(ui: &mut egui::Ui, c: &mut RatingCurve) {
+    let mut drop = None;
+    let n = c.points.len();
+    egui::Grid::new("rating").num_columns(3).show(ui, |ui| {
+        ui.label(muted("Cota del agua [m]"));
+        ui.label(muted("Caudal [m³/s]"));
+        ui.end_row();
+        for k in 0..n {
+            let before = k.checked_sub(1).map(|j| c.points[j]);
+            let after = c.points.get(k + 1).copied();
+            let (z, q) = &mut c.points[k];
+            let lo = before.map_or(f64::NEG_INFINITY, |p| p.0 + 0.001);
+            let hi = after.map_or(f64::INFINITY, |p| (p.0 - 0.001).max(lo));
+            ui.add(
+                egui::DragValue::new(z)
+                    .range(lo..=hi)
+                    .speed(0.01)
+                    .max_decimals(3),
+            );
+            if k == 0 {
+                // Empieza en la cota desde la que sale agua.
+                ui.label("0");
+            } else {
+                let lo = before.map_or(0.0, |p| p.1);
+                let hi = after.map_or(f64::INFINITY, |p| p.1.max(lo));
+                ui.add(
+                    egui::DragValue::new(q)
+                        .range(lo..=hi)
+                        .speed(0.01)
+                        .max_decimals(4),
+                );
+            }
+            if n > 2 && k > 0 && ui.button("Quitar").clicked() {
+                drop = Some(k);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = drop {
+        c.points.remove(k);
+    }
+    if ui.button("+ Punto").clicked() {
+        let (z, q) = c.points[c.points.len() - 1];
+        c.points.push((z + 0.5, q));
     }
 }
 

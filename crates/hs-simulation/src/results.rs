@@ -3,6 +3,7 @@
 
 use hs_core::{HsError, HsResult};
 use hs_gis::Raster;
+use hs_model::surface::Equations;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -143,6 +144,8 @@ pub struct Summary {
     pub active_cells: usize,
     pub blocked_cells: usize,
     pub duration_s: f64,
+    #[serde(default)]
+    pub equations: Equations,
     /// Instantes guardados (s).
     pub times: Vec<f64>,
     pub steps: u64,

@@ -10,9 +10,12 @@
 //! - fricción de Manning implícita dentro de cada etapa;
 //! - limitador de vaciado (Bollermann et al., 2011): ninguna celda entrega más
 //!   agua de la que tiene.
+//!
+//! Opcional: ecuación inercial local, aproximada (`inertial`).
 
 mod flux;
+mod inertial;
 mod solver;
 
-pub use hs_model::surface::{BoundaryCondition as Boundary, TimeSeries};
-pub use solver::{Diagnostics, Extremes, G, Order, Params, Solver, SurfaceMaterial};
+pub use hs_model::surface::{BoundaryCondition as Boundary, Equations, RatingCurve, TimeSeries};
+pub use solver::{Diagnostics, Extremes, FROUDE_DEPTH, G, Order, Params, Solver, SurfaceMaterial};

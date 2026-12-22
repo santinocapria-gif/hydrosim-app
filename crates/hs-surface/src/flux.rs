@@ -115,3 +115,12 @@ pub(crate) fn inflow(s: State, q: f64) -> EdgeFlux {
     let h = s.h.max((q * q / G).cbrt());
     (-q, q * q / h + 0.5 * G * s.h * s.h, 0.0)
 }
+
+/// Caudal específico saliente `q` (m²/s), con la velocidad tangencial del agua
+/// que sale.
+pub(crate) fn outflow(s: State, q: f64) -> EdgeFlux {
+    if q <= 0.0 || s.h <= 0.0 {
+        return wall(s);
+    }
+    (q, q * q / s.h + 0.5 * G * s.h * s.h, q * s.v)
+}

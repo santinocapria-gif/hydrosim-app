@@ -1,11 +1,12 @@
 //! Integración en el tiempo, fuentes y balance.
 
 use crate::flux::{self, Flux, State};
+use crate::inertial;
 use hs_core::{HsError, HsResult, MassLedger, MassTerm, NeumaierSum};
 use hs_hydrology::infiltration::InfiltrationState;
 use hs_mesh::{Grid, Side};
 use hs_model::hydrology::{Hyetograph, InfiltrationModel};
-use hs_model::surface::BoundaryCondition as Boundary;
+use hs_model::surface::{BoundaryCondition as Boundary, Equations, RatingCurve};
 use rayon::prelude::*;
 
 /// Aceleración de la gravedad (m/s²).
@@ -19,8 +20,10 @@ pub enum Order {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {
+    pub equations: Equations,
+    /// Orden de las ecuaciones completas.
     pub order: Order,
-    /// Número de Courant, hasta 0,5.
+    /// Número de Courant de las ecuaciones completas, hasta 0,5.
     pub courant: f64,
     /// Tirante bajo el cual el agua no se mueve (m). No se descarta.
     pub h_dry: f64,
@@ -33,6 +36,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
+            equations: Equations::Full,
             order: Order::Second,
             courant: 0.45,
             h_dry: 1e-5,
@@ -59,7 +63,13 @@ pub struct Extremes {
     pub depth_speed: Vec<f64>,
     /// Primer instante con agua en movimiento (s); NaN si nunca.
     pub arrival: Vec<f64>,
+    /// Número de Froude con al menos [`FROUDE_DEPTH`] de agua.
+    pub froude: Vec<f64>,
 }
+
+/// Tirante desde el que se registra el número de Froude (m): en láminas más
+/// finas no dice nada del flujo principal.
+pub const FROUDE_DEPTH: f64 = 0.01;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Diagnostics {
@@ -73,6 +83,8 @@ pub struct Diagnostics {
     pub drained: u64,
     /// Volumen agregado al llevar a cero tirantes negativos (m³): redondeo.
     pub clipped_m3: f64,
+    /// Cuánto pasó el agua el último nivel de una curva nivel–caudal (m).
+    pub above_curve_m: f64,
 }
 
 /// Pendientes ya aplicadas: valores de la celda en sus dos caras de un eje.
@@ -84,30 +96,30 @@ struct Faces {
 
 /// Variables conservadas; `qy` positivo hacia el sur (filas crecientes).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Cell {
-    h: f64,
-    qx: f64,
-    qy: f64,
+pub(crate) struct Cell {
+    pub h: f64,
+    pub qx: f64,
+    pub qy: f64,
 }
 
-struct EdgeFace {
-    cell: usize,
-    side: Side,
+pub(crate) struct EdgeFace {
+    pub cell: usize,
+    pub side: Side,
 }
 
 pub struct Solver {
-    g: Grid,
-    p: Params,
-    boundaries: Vec<Boundary>,
+    pub(crate) g: Grid,
+    pub(crate) p: Params,
+    pub(crate) boundaries: Vec<Boundary>,
     /// Caras de cada condición de borde.
-    edges: Vec<Vec<EdgeFace>>,
+    pub(crate) edges: Vec<Vec<EdgeFace>>,
     materials: Vec<SurfaceMaterial>,
     rain: Option<Hyetograph>,
     /// Cota de referencia: se resta para no perder dígitos.
-    datum: f64,
+    pub(crate) datum: f64,
     time: f64,
     source_time: f64,
-    u: Vec<Cell>,
+    pub(crate) u: Vec<Cell>,
     old: Vec<Cell>,
     /// Lámina retenida en depresiones (m).
     retained: Vec<f64>,
@@ -116,15 +128,16 @@ pub struct Solver {
     vel: Vec<(f64, f64)>,
     rx: Vec<Faces>,
     ry: Vec<Faces>,
-    fx: Vec<Flux>,
-    fy: Vec<Flux>,
+    pub(crate) fx: Vec<Flux>,
+    pub(crate) fy: Vec<Flux>,
     /// Fracción de la salida que cada celda puede entregar.
     supply: Vec<f64>,
     ledger: MassLedger,
     /// Volumen entrante y saliente por condición de borde (m³).
     edge_volumes: Vec<[NeumaierSum; 2]>,
     extremes: Extremes,
-    diag: Diagnostics,
+    pub(crate) diag: Diagnostics,
+    pub(crate) previous: inertial::Previous,
 }
 
 fn bad<T>(m: impl Into<String>) -> HsResult<T> {
@@ -132,7 +145,7 @@ fn bad<T>(m: impl Into<String>) -> HsResult<T> {
 }
 
 /// Filas mínimas por tarea: con menos celdas, repartir cuesta más que calcular.
-fn rows_per_task(nx: usize) -> usize {
+pub(crate) fn rows_per_task(nx: usize) -> usize {
     (4096 / nx).max(1)
 }
 
@@ -222,6 +235,7 @@ impl Solver {
                 speed: vec![0.0; n],
                 depth_speed: vec![0.0; n],
                 arrival: vec![f64::NAN; n],
+                froude: vec![0.0; n],
             },
             g,
             p,
@@ -233,6 +247,7 @@ impl Solver {
             time: 0.0,
             source_time: 0.0,
             infiltration,
+            previous: Default::default(),
             ledger: MassLedger::new(0.0),
             diag: Diagnostics {
                 dt_min: f64::INFINITY,
@@ -385,6 +400,11 @@ impl Solver {
         let h_dry = self.p.h_dry;
         let nx = self.g.nx;
         let rows = rows_per_task(nx);
+        // En la inercial local la velocidad del agua no limita el paso.
+        let (advection, courant) = match self.p.equations {
+            Equations::Full => (1.0, self.p.courant),
+            Equations::LocalInertial => (0.0, inertial::COURANT),
+        };
         let (mut s, c, froude) = self
             .u
             .par_chunks(nx)
@@ -398,7 +418,7 @@ impl Solver {
                     }
                     let (a, b) = velocity(u, h_dry);
                     let c = (G * u.h).sqrt();
-                    let s = a.abs().max(b.abs()) + c;
+                    let s = advection * a.abs().max(b.abs()) + c;
                     if s > best.0 {
                         best.0 = s;
                         best.1 = j * nx + i;
@@ -427,20 +447,24 @@ impl Solver {
                     let q = q.at(self.time).max(q.at(self.time + self.p.dt_max));
                     let level = self.critical_level(e, q);
                     for f in e {
-                        s = s.max(2.0 * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt());
+                        s = s.max(
+                            (1.0 + advection) * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt(),
+                        );
                     }
                 }
                 Boundary::Stage(h) => {
                     let level = h.at(self.time) - self.datum;
                     for f in e {
-                        s = s.max(2.0 * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt());
+                        s = s.max(
+                            (1.0 + advection) * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt(),
+                        );
                     }
                 }
                 _ => {}
             }
         }
         if s > 0.0 {
-            (self.p.courant * self.g.dx / s).min(self.p.dt_max)
+            (courant * self.g.dx / s).min(self.p.dt_max)
         } else {
             self.p.dt_max.min(self.p.source_dt)
         }
@@ -470,7 +494,9 @@ impl Solver {
 
     fn advance(&mut self, dt: f64) {
         let t = self.time + 0.5 * dt;
-        if self.p.order == Order::First {
+        if self.p.equations == Equations::LocalInertial {
+            self.advance_inertial(dt, t);
+        } else if self.p.order == Order::First {
             self.stage(dt, t, 1.0);
         } else {
             // Heun: media entre el estado inicial y dos pasos de Euler.
@@ -567,6 +593,49 @@ impl Solver {
             });
     }
 
+    /// Nivel de entrada en régimen crítico y factor que hace que la suma de los
+    /// caudales de las caras sea exactamente `q`.
+    pub(crate) fn inflow_share(&self, e: &[EdgeFace], q: f64) -> (f64, f64) {
+        let level = self.critical_level(e, q);
+        let sum: f64 = e.iter().map(|f| critical_q(level - self.g.z[f.cell])).sum();
+        let share = if sum > 0.0 {
+            q / (sum * self.g.dx)
+        } else {
+            0.0
+        };
+        (level, share)
+    }
+
+    /// Capacidad de conducción de una celda por unidad de ancho (Manning).
+    pub(crate) fn conveyance(&self, c: usize) -> f64 {
+        let h = self.u[c].h;
+        if h < self.p.h_dry {
+            0.0
+        } else {
+            h * h.powf(2.0 / 3.0) / self.g.manning[c].max(1e-3)
+        }
+    }
+
+    /// Caudal específico por unidad de conducción para que por el borde salga
+    /// lo que indica la curva, y cuánto la supera el nivel. El nivel es el medio
+    /// de las celdas del borde, pesado por su conducción.
+    pub(crate) fn rating_share(&self, e: &[EdgeFace], curve: &RatingCurve) -> (f64, f64) {
+        let (mut sum, mut level) = (0.0, 0.0);
+        for f in e {
+            let k = self.conveyance(f.cell);
+            sum += k;
+            level += k * (self.g.z[f.cell] + self.u[f.cell].h);
+        }
+        if sum <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let level = self.datum + level / sum;
+        (
+            curve.at(level) / (sum * self.g.dx),
+            (level - curve.top()).max(0.0),
+        )
+    }
+
     fn fluxes(&mut self) {
         let (g, u) = (&self.g, &self.u);
         let (nx, ny, h_dry) = (g.nx, g.ny, self.p.h_dry);
@@ -637,7 +706,7 @@ impl Solver {
 
     /// Índice de la cara en `fx` o `fy`, si es del eje x y signo de la normal
     /// saliente respecto del eje.
-    fn locate(&self, f: &EdgeFace) -> (usize, bool, f64) {
+    pub(crate) fn locate(&self, f: &EdgeFace) -> (usize, bool, f64) {
         let (nx, c) = (self.g.nx, f.cell);
         let (i, j) = (c % nx, c / nx);
         match f.side {
@@ -654,22 +723,14 @@ impl Solver {
             if e.is_empty() {
                 continue;
             }
-            // Reparto del caudal según el lecho; la suma es exactamente Q.
             let (level, share) = match b {
-                Boundary::Discharge(q) => {
-                    let q = q.at(t);
-                    let level = self.critical_level(e, q);
-                    let sum: f64 = e.iter().map(|f| critical_q(level - self.g.z[f.cell])).sum();
-                    (
-                        level,
-                        if sum > 0.0 {
-                            q / (sum * self.g.dx)
-                        } else {
-                            0.0
-                        },
-                    )
-                }
+                Boundary::Discharge(q) => self.inflow_share(e, q.at(t)),
                 Boundary::Stage(h) => (h.at(t) - self.datum, 0.0),
+                Boundary::Rating(c) => {
+                    let (share, above) = self.rating_share(e, c);
+                    self.diag.above_curve_m = self.diag.above_curve_m.max(above);
+                    (0.0, share)
+                }
                 _ => (0.0, 0.0),
             };
             for f in e {
@@ -686,6 +747,9 @@ impl Solver {
                     Boundary::FreeFall if !dry => flux::free_fall(s),
                     Boundary::NormalDepth { slope } if !dry => {
                         flux::normal_depth(s, *slope, self.g.manning[f.cell])
+                    }
+                    Boundary::Rating(_) if !dry => {
+                        flux::outflow(s, share * self.conveyance(f.cell))
                     }
                     Boundary::Discharge(_) => {
                         flux::inflow(s, critical_q(level - self.g.z[f.cell]) * share)
@@ -717,7 +781,7 @@ impl Solver {
 
     /// Reduce la salida de las celdas que entregarían más agua de la que
     /// tienen. Conserva el volumen: cada cara se escala una sola vez.
-    fn limit_outflow(&mut self, dt: f64) {
+    pub(crate) fn limit_outflow(&mut self, dt: f64) {
         let nx = self.g.nx;
         let rows = rows_per_task(nx);
         let k = dt / self.g.dx;
@@ -793,7 +857,7 @@ impl Solver {
             });
     }
 
-    fn record_edges(&mut self, dt: f64) {
+    pub(crate) fn record_edges(&mut self, dt: f64) {
         for b in 0..self.edges.len() {
             let mut sums = [NeumaierSum::default(); 2];
             for f in &self.edges[b] {
@@ -947,9 +1011,10 @@ impl Solver {
             .zip(e.speed.par_chunks_mut(nx))
             .zip(e.depth_speed.par_chunks_mut(nx))
             .zip(e.arrival.par_chunks_mut(nx))
+            .zip(e.froude.par_chunks_mut(nx))
             .enumerate()
             .with_min_len(rows)
-            .for_each(|(j, (((d, s), ds), a))| {
+            .for_each(|(j, ((((d, s), ds), a), fr))| {
                 for i in 0..nx {
                     let c = j * nx + i;
                     let q = &u[c];
@@ -959,6 +1024,9 @@ impl Solver {
                         let v = norm(x, y);
                         s[i] = s[i].max(v);
                         ds[i] = ds[i].max(q.h * v);
+                        if q.h >= FROUDE_DEPTH {
+                            fr[i] = fr[i].max(v / (G * q.h).sqrt());
+                        }
                         if a[i].is_nan() {
                             a[i] = t;
                         }
@@ -977,11 +1045,11 @@ fn velocity(u: &Cell, h_dry: f64) -> (f64, f64) {
 }
 
 /// Módulo; `hypot` cuida desbordes que acá no pueden darse y cuesta el triple.
-fn norm(a: f64, b: f64) -> f64 {
+pub(crate) fn norm(a: f64, b: f64) -> f64 {
     (a * a + b * b).sqrt()
 }
 
-fn critical_q(h: f64) -> f64 {
+pub(crate) fn critical_q(h: f64) -> f64 {
     if h > 0.0 { h * (G * h).sqrt() } else { 0.0 }
 }
 

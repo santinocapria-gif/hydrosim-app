@@ -4,8 +4,8 @@ mod common;
 
 use common::project;
 use hs_gis::Crs;
-use hs_model::surface::SurfaceModel;
-use hs_model::vector::Geometry;
+use hs_model::surface::*;
+use hs_model::vector::{FeatureClass, Geometry};
 use hs_simulation::frames::{Frames, OUTSIDE, load_scene};
 use hs_simulation::results::{Field, Run, SUMMARY_FILE, list_runs, runs_dir};
 use hs_simulation::{Job, prepare, run};
@@ -189,5 +189,60 @@ fn rebuilds_the_bed_of_older_runs() {
     assert_eq!((a.bed.width, a.bed.geo), (b.bed.width, b.bed.geo));
     for (a, b) in a.bed.data.iter().zip(&b.bed.data) {
         assert!(a == b || a.is_nan() && b.is_nan());
+    }
+}
+
+/// Dominio poligonal más chico que el terreno, con caudal por un borde que no
+/// toca el límite de la malla y salida por curva nivel–caudal.
+#[test]
+fn discharge_enters_a_polygon_domain() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    let v = &mut p.vectors[0];
+    let domain = v.push(
+        FeatureClass::Boundary,
+        String::new(),
+        common::rect(10.0, 6.0, 70.0, 34.0),
+        false,
+    );
+    let mut side = |x: f64| {
+        let line = Geometry::LineString(vec![
+            [common::X0 + x, common::Y0 + 6.0, 0.0],
+            [common::X0 + x, common::Y0 + 34.0, 0.0],
+        ]);
+        v.push(FeatureClass::Boundary, String::new(), line, false)
+    };
+    let (west, east) = (side(10.0), side(70.0));
+    let layer = v.id;
+    let at = |feature| FeatureRef { layer, feature };
+    for equations in [Equations::Full, Equations::LocalInertial] {
+        let m = &mut p.surface_models[0];
+        m.equations = equations;
+        m.storm = None;
+        m.building_layers.clear();
+        m.zones.clear();
+        m.domain = Some(at(domain));
+        m.boundaries = vec![
+            BoundaryLine {
+                name: "Entrada".into(),
+                line: at(west),
+                condition: BoundaryCondition::Discharge(TimeSeries::constant(2.0)),
+            },
+            BoundaryLine {
+                name: "Salida".into(),
+                line: at(east),
+                condition: BoundaryCondition::Rating(RatingCurve {
+                    points: vec![(49.3, 0.0), (50.3, 20.0)],
+                }),
+            },
+        ];
+        let job = Job::new(d.path().into(), &p, id).unwrap();
+        let out = runs_dir(d.path()).join(format!("{equations:?}"));
+        let s = run(&job, &out, |_, _| {}, |_| {}).unwrap();
+        assert!((s.balance.inflow - 3000.0).abs() < 1e-6, "{:?}", s.balance);
+        assert!(s.balance.outflow > 2500.0, "{:?}", s.balance);
+        assert!(s.balance.relative_error.abs() < 1e-11);
+        let approximate = s.warnings.iter().any(|w| w.contains("inercial"));
+        assert_eq!(approximate, equations == Equations::LocalInertial);
     }
 }

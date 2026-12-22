@@ -63,6 +63,7 @@ celda): los 0,1 cm que faltan son mucho menos de lo que pesa la malla. El límit
 | Lámina delgada en ladera | Validado | Lámina, onda cinemática (`hs-surface`) |
 | Inundación lenta de una llanura y llenado de bajos | Coincide con cuatro motores | EA 1, EA 2, EA 4 |
 | Crecida rápida en un valle | Coincide con cuatro motores en 6 de 7 puntos | EA 5 |
+| Flujo lento con la ecuación inercial local | Coincide con LISFLOOD-FP y con las completas | Ecuación inercial local |
 | Trepada de una ola sobre una costa irregular | Contrastado con laboratorio | Monai |
 | Calle inundada entre casas | Contrastado con marcas de una crecida | Merewether |
 
@@ -74,7 +75,10 @@ Límites:
   de sacar conclusiones.
 - **Agua poco profunda.** Las ecuaciones suponen presión hidrostática y velocidad pareja en la vertical. No valen
   al pie de una caída, contra una pared que recibe un chorro ni sobre un vertedero de cresta aguda.
-- **Curva nivel-caudal** como borde: no está. Se puede usar tirante normal o nivel conocido.
+- **Curva nivel-caudal** como borde: el caudal sale como dice la curva (probado en `hs-surface`). Que la curva
+  represente la obra es responsabilidad de quien la carga.
+- **Ecuación inercial local**: es una opción aproximada. Sirve para llanuras con flujo lento (EA 2 y EA 4). No
+  representa resaltos ni régimen supercrítico: el programa avisa cuando los hay.
 
 ### Infiltración y lluvia
 

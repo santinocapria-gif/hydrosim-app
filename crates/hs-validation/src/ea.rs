@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use hs_gis::Raster;
 use hs_mesh::{Grid, MeshInput, build};
 use hs_model::vector::Geometry;
-use hs_surface::{Boundary, Params, Solver};
+use hs_surface::{Boundary, Equations, Params, Solver};
 use std::collections::BTreeMap;
 
 /// Ecuaciones simplificadas: se informa, pero no integra el grupo.
@@ -536,5 +536,97 @@ pub fn test5() -> Result<Outcome> {
         &all,
     );
     o.mass.push(mass_error(&s));
+    Ok(o)
+}
+
+/// La ecuación inercial local contra LISFLOOD-FP, que la usa igual, y contra
+/// las ecuaciones completas del propio HYDROSIM.
+pub fn local_inertial() -> Result<Outcome> {
+    let mut o = Outcome::new(
+        "inercial",
+        "Ecuación inercial local",
+        Kind::Engines,
+        "La opción aproximada en los casos EA 2 y EA 4 (flujo lento) y EA 5 (con tramos rápidos).
+         Debe dar lo mismo que LISFLOOD-FP 8.3 con esa ecuación, y parecerse a las completas donde
+         el flujo es lento.",
+    );
+    let mut t = Table::new(
+        "Mayor diferencia de nivel máximo entre los puntos (m)",
+        &[
+            "Caso",
+            "Con LISFLOOD-FP inercial",
+            "Con las ecuaciones completas",
+            "Área con Froude mayor que 0,5",
+            "Tiempo de cálculo frente a las completas",
+        ],
+    );
+    let cases = [
+        ("ea2", setup2()?, 20.0, 172_800.0, true),
+        ("ea4", setup4()?, 5.0, 18_000.0, true),
+        ("ea5", setup5()?, 50.0, 14_400.0, false),
+    ];
+    for (id, mut c, dx, t_end, slow) in cases {
+        c.t_end = t_end;
+        let mut timed = |equations| -> Result<(Solver, Vec<Probe>, f64)> {
+            let p = Params {
+                equations,
+                ..Params::default()
+            };
+            let clock = std::time::Instant::now();
+            let mut s = c.solver(dx, c.manning, p)?;
+            let probes = c.probes(&mut s, 60.0)?;
+            o.mass.push(mass_error(&s));
+            Ok((s, probes, clock.elapsed().as_secs_f64()))
+        };
+        let (_, full, full_s) = timed(Equations::Full)?;
+        let (s, own, own_s) = timed(Equations::LocalInertial)?;
+        let engines = data::engines(&file(id, "engines.json"), "wl")?;
+        let theirs = &engines[SIMPLIFIED];
+        let (mut bad, mut n) = (Vec::new(), 0);
+        let mut worst = [0.0f64; 2];
+        for (k, p) in own.iter().enumerate() {
+            let (Some(a), Some(b)) = (p.level.max(), theirs[k].max()) else {
+                continue;
+            };
+            n += 1;
+            let f = full[k].level.max().unwrap_or(f64::NAN);
+            let slack = (0.05 * (b - p.bed)).max(0.02);
+            if (a - b).abs() > slack || (slow && (a - f).abs() > slack) {
+                bad.push((k + 1).to_string());
+            }
+            worst = [worst[0].max((a - b).abs()), worst[1].max((a - f).abs())];
+        }
+        o.check(
+            &if slow {
+                format!(
+                    "{}: nivel máximo como LISFLOOD-FP y las completas",
+                    id.to_uppercase()
+                )
+            } else {
+                format!("{}: nivel máximo como LISFLOOD-FP", id.to_uppercase())
+            },
+            if bad.is_empty() {
+                format!("{n} de {n} puntos")
+            } else {
+                format!("fuera: {}", bad.join(", "))
+            },
+            "± 2 cm o 5 % del tirante".into(),
+            bad.is_empty() && n > 0,
+        );
+        let x = s.extremes();
+        let wet = x.depth.iter().filter(|h| **h >= hs_surface::FROUDE_DEPTH);
+        let fast = x.froude.iter().filter(|f| **f > 0.5).count();
+        t.rows.push(vec![
+            id.to_uppercase(),
+            num(worst[0], 3),
+            num(worst[1], 3),
+            format!(
+                "{} %",
+                num(100.0 * fast as f64 / wet.count().max(1) as f64, 0)
+            ),
+            format!("1/{}", num(full_s / own_s, 1)),
+        ]);
+    }
+    o.tables.push(t);
     Ok(o)
 }

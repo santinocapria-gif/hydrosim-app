@@ -157,11 +157,13 @@ Estado (Fase 4): implementado en CPU f64, con estas diferencias respecto del dis
 - `h_dry` = 1e-5 m: el agua por debajo no se mueve, pero se conserva y puede infiltrar.
 - Lluvia e infiltración se aplican cada 1 s, no en cada paso hidráulico.
 - Edificios: sólo celdas bloqueadas; la lluvia del techo se reparte en las celdas vecinas.
-- **Pendientes**: curva h–Q e inercial local (5.3).
+- **Curva nivel–caudal** como borde de salida: el nivel es el promedio de las celdas mojadas del borde y el caudal se reparte según el tirante de cada una. Sobre el último punto rige el último caudal, con aviso.
 - Validación: `docs/VALIDATION_REPORT.md`.
 
 ### 5.3 Solver intermedio opcional — inercial local (Bates 2010)
 Para dominios rurales grandes y flujo lento. Advertencia automática cuando Fr > 0.5 o pendientes fuertes.
+
+Estado: implementado (`hs-surface/src/inertial.rs`), con el promedio espacial de de Almeida et al. (2012) y el caudal limitado al crítico, porque la ecuación no vale más allá. Comparte malla, bordes, infiltración, red y balance con el solver principal. El avance es de primer orden. Todo resultado lleva el aviso de aproximado, con el porcentaje de área mojada donde Fr > 0,5.
 
 ### 5.4 Malla
 - MVP: cartesiana uniforme, tamaño independiente del DEM (remuestreo con estadística por celda: mínimo/medio/cota de cordón por línea de rotura).

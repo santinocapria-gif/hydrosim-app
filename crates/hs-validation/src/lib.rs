@@ -183,6 +183,7 @@ pub const CASES: &[Case] = &[
     case("ea2", ea::test2, true, false),
     case("ea4", ea::test4, false, false),
     case("ea5", ea::test5, false, false),
+    case("inercial", ea::local_inertial, false, false),
     case("convergencia", study::convergence, false, false),
     case("sensibilidad", study::sensitivity, false, false),
 ];

@@ -66,6 +66,69 @@ pub(crate) fn interpolate(p: &[(f64, f64)], x: f64) -> f64 {
     }
 }
 
+/// Curva nivel–caudal de una sección de salida.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RatingCurve {
+    /// Pares (cota del agua en m, caudal total en m³/s), crecientes.
+    pub points: Vec<(f64, f64)>,
+}
+
+impl RatingCurve {
+    /// Caudal para una cota. Por debajo del primer punto, nada; por encima
+    /// del último, el del último.
+    pub fn at(&self, level: f64) -> f64 {
+        if level < self.points[0].0 {
+            0.0
+        } else {
+            interpolate(&self.points, level)
+        }
+    }
+
+    /// Cota del último punto (m).
+    pub fn top(&self) -> f64 {
+        self.points[self.points.len() - 1].0
+    }
+
+    pub fn validate(&self) -> HsResult<()> {
+        let finite = self
+            .points
+            .iter()
+            .all(|p| p.0.is_finite() && p.1.is_finite() && p.1 >= 0.0);
+        let rising = self
+            .points
+            .windows(2)
+            .all(|w| w[1].0 > w[0].0 && w[1].1 >= w[0].1);
+        check(
+            self.points.len() >= 2 && finite && rising,
+            "la curva nivel–caudal necesita al menos dos puntos, con niveles crecientes y caudales que no bajen",
+        )?;
+        check(
+            self.points[0].1 == 0.0,
+            "la curva nivel–caudal debe empezar en caudal cero",
+        )
+    }
+}
+
+/// Ecuaciones del movimiento en la superficie.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Equations {
+    /// Aguas someras completas.
+    #[default]
+    Full,
+    /// Inercial local: sin aceleración convectiva. Aproximada, para flujo
+    /// lento; más rápida.
+    LocalInertial,
+}
+
+impl Equations {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Completas",
+            Self::LocalInertial => "Inercial local (aproximada)",
+        }
+    }
+}
+
 /// Condición de borde del dominio 2D.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum BoundaryCondition {
@@ -77,6 +140,8 @@ pub enum BoundaryCondition {
     Discharge(TimeSeries),
     /// Nivel de agua impuesto (cota, m).
     Stage(TimeSeries),
+    /// Salida con el caudal de una curva según el nivel en el borde.
+    Rating(RatingCurve),
 }
 
 impl BoundaryCondition {
@@ -86,6 +151,7 @@ impl BoundaryCondition {
             Self::NormalDepth { .. } => "Tirante normal",
             Self::Discharge(_) => "Caudal entrante",
             Self::Stage(_) => "Nivel impuesto",
+            Self::Rating(_) => "Curva nivel–caudal",
         }
     }
 
@@ -104,6 +170,7 @@ impl BoundaryCondition {
                 )
             }
             Self::Stage(h) => h.validate(),
+            Self::Rating(c) => c.validate(),
         }
     }
 }
@@ -158,6 +225,8 @@ pub struct SurfaceModel {
     /// Paso de la red y del intercambio (s); `None` = automático.
     #[serde(default)]
     pub network_step_s: Option<f64>,
+    #[serde(default)]
+    pub equations: Equations,
 }
 
 impl SurfaceModel {

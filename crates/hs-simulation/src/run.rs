@@ -5,7 +5,7 @@ use crate::results::*;
 use hs_core::{HsError, HsResult, mass::MassTerm};
 use hs_coupling::{Coupled, Settings};
 use hs_gis::{Crs, GeoTransform, Raster, write_geotiff};
-use hs_surface::{Params, Solver};
+use hs_surface::{Equations, Params, Solver};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -16,6 +16,9 @@ const MAX_FRAMES: f64 = 1000.0;
 const SERIES_EVERY: f64 = 60.0;
 /// Error relativo de volumen a partir del cual se advierte (hoja de ruta).
 const BALANCE_LIMIT: f64 = 1e-8;
+/// Número de Froude desde el que la ecuación inercial local deja de ser una
+/// buena aproximación.
+const INERTIAL_FROUDE: f64 = 0.5;
 /// Lo mismo para superficie y red juntas: el criterio de la hoja de ruta, y el
 /// valor desde el que el resultado no se considera utilizable.
 const JOINT_LIMITS: [f64; 2] = [0.005, 0.02];
@@ -56,7 +59,10 @@ pub fn run(
     let p = prepare(job)?;
     let solver = Solver::new(
         &p.grid,
-        Params::default(),
+        Params {
+            equations: m.equations,
+            ..Params::default()
+        },
         p.boundaries.clone(),
         p.materials.clone(),
         p.rain.clone(),
@@ -187,6 +193,7 @@ pub fn run(
         active_cells: p.report.active,
         blocked_cells: p.report.blocked,
         duration_s: m.duration_s,
+        equations: m.equations,
         times,
         steps: d.steps,
         dt_min: d.dt_min,
@@ -212,6 +219,15 @@ pub fn run(
         summary.warnings.push(format!(
             "Error de volumen {:.1e} mayor que el admisible ({BALANCE_LIMIT:.0e}): resultado no confiable.",
             summary.balance.relative_error
+        ));
+    }
+    if m.equations == Equations::LocalInertial {
+        summary.warnings.push(inertial_warning(&s));
+    }
+    let above = s.diagnostics().above_curve_m;
+    if above > 0.0 {
+        summary.warnings.push(format!(
+            "El agua superó en {above:.2} m el último nivel de una curva nivel–caudal: desde ahí se usó el último caudal. Extendé la curva."
         ));
     }
     if let Some(n) = &summary.network {
@@ -455,6 +471,21 @@ fn network_summary(c: Coupled, n: &PreparedNetwork) -> HsResult<(Solver, Network
             openings,
         },
     ))
+}
+
+fn inertial_warning(s: &Solver) -> String {
+    let x = s.extremes();
+    let wet = x.depth.iter().filter(|h| **h >= hs_surface::FROUDE_DEPTH);
+    let wet = wet.count().max(1);
+    let fast = x.froude.iter().filter(|f| **f > INERTIAL_FROUDE).count();
+    let share = 100.0 * fast as f64 / wet as f64;
+    let mut out = "Ecuaciones simplificadas (inercial local): resultado aproximado.".to_string();
+    if share >= 0.5 {
+        out += &format!(
+            " En el {share:.0} % del área mojada el flujo fue rápido (Froude mayor que {INERTIAL_FROUDE}) y esta ecuación no lo representa bien: ahí usá las completas."
+        );
+    }
+    out
 }
 
 fn network_warnings(n: &NetworkSummary) -> Vec<String> {

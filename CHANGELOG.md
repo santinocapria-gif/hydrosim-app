@@ -1,5 +1,11 @@
 # Changelog
 
+## [Sin publicar] — Pendientes de la Fase 4
+### Agregado
+- Ecuación inercial local, a elección en cada modelo 2D: aproximada y más rápida, para flujo lento. El resultado avisa en qué parte del área mojada el flujo fue demasiado rápido para usarla.
+- Borde de salida con curva nivel–caudal.
+- `hydrosim-validate`: caso `inercial`, contra LISFLOOD-FP con la misma ecuación y contra las ecuaciones completas.
+
 ## [Sin publicar] — Fase 7: Validación
 ### Agregado
 - `hs-validation` y el programa `hydrosim-validate`: 20 casos contra soluciones exactas, ensayos de laboratorio, una crecida medida y otros motores, más un estudio de convergencia y otro de sensibilidad.

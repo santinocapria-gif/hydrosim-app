@@ -103,6 +103,7 @@ pub fn project(root: &std::path::Path) -> (Project, Uuid) {
         output_every_s: 300.0,
         network: None,
         network_step_s: None,
+        equations: Default::default(),
     });
     p.terrains.push(terrain);
     p.vectors.push(v);

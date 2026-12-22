@@ -36,7 +36,7 @@ Complejidad relativa: S (días) · M (1–2 semanas) · L (3–6 semanas) · XL 
 | 8 Postproceso | Hidrogramas, perfiles, comparación de escenarios, CSV, PDF, MP4 | L | Informe PDF reproducible de un escenario |
 | 9 Optimización | GPU wgpu, bloques refinados, memoria, mallas grandes | XL | Benchmarks reproducibles; GPU activado sólo si cumple ADR-008 |
 
-Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cumplidos. EA 1, 2 y 4 cumplidos en la Fase 7; EA 5, en 6 de 7 puntos. **Falta para cerrarla**: EA 3, 6A, 6B, 7 y 8B (faltan sus datos) y el solver inercial local.
+Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cumplidos. EA 1, 2 y 4 cumplidos en la Fase 7; EA 5, en 6 de 7 puntos. El solver inercial local y la curva nivel–caudal se agregaron después. **Falta para cerrarla**: EA 3, 6A, 6B, 7 y 8B (faltan sus datos).
 
 Estado de la Fase 5: elementos, `.inp`, acoplamiento, desbordes, obstrucciones y fallas cumplidos; error conjunto 0,006 % en el evento de prueba, hasta 0,8 % en llenados bruscos. **Falta para cerrarla**: EA test 8A (requiere sus datos).
 
