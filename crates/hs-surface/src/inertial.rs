@@ -15,8 +15,10 @@ use rayon::prelude::*;
 
 /// Peso del caudal propio frente al de las caras vecinas.
 const THETA: f64 = 0.8;
-/// Número de Courant, sobre la celeridad sola (Bates et al., 2010).
-pub(crate) const COURANT: f64 = 0.7;
+/// Número de Courant, sobre la celeridad sola. El 0,7 de Bates et al. (2010)
+/// vale sin promedio espacial: en dos dimensiones y con él, la perturbación de
+/// celda por medio crece desde √(`THETA`/2) = 0,632.
+pub(crate) const COURANT: f64 = 0.6;
 
 /// Caudales del paso anterior.
 #[derive(Debug, Default)]

@@ -163,3 +163,24 @@ fn rejects_bad_curves() {
         assert!(RatingCurve { points }.validate().is_err());
     }
 }
+
+/// Un charco quieto con una perturbación de celda por medio se calma: con un
+/// paso mayor que el límite de estabilidad en dos dimensiones, crece.
+#[test]
+fn ripples_in_a_pond_die_out() {
+    let g = Grid::rectangular(20, 20, 10.0, 0.01, |_, _| 0.0);
+    let mut s = solver(&g, vec![], Equations::LocalInertial);
+    let sign = |c: usize| {
+        if (c % 20 + c / 20).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        }
+    };
+    s.set_state(|c| [1.0 + 1e-3 * sign(c), 0.0, 0.0]);
+    s.run_until(3600.0);
+    let worst = (0..g.len())
+        .map(|c| (s.depth(c) - 1.0).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-4, "{worst}");
+}

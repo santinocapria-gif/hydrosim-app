@@ -563,7 +563,7 @@ pub fn local_inertial() -> Result<Outcome> {
     let cases = [
         ("ea2", setup2()?, 20.0, 172_800.0, true),
         ("ea4", setup4()?, 5.0, 18_000.0, true),
-        ("ea5", setup5()?, 50.0, 14_400.0, false),
+        ("ea5", setup5()?, 50.0, 108_000.0, false),
     ];
     for (id, mut c, dx, t_end, slow) in cases {
         c.t_end = t_end;
