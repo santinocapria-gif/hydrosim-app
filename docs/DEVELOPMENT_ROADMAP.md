@@ -42,7 +42,7 @@ Estado de la Fase 5: elementos, `.inp`, acoplamiento, desbordes, obstrucciones y
 
 Estado de la Fase 6: contenido completo. **Falta para cerrarla**: comprobar la fluidez con 1 M de celdas en una placa de video real; el entorno de desarrollo no tiene.
 
-Estado de la Fase 7: cumplida. EA 5 queda 0,1 cm afuera en un punto; las dos opciones aproximadas, ecuación inercial y celdas de distinto tamaño, no llegan a la precisión pedida y se rotulan así. `docs/VALIDATION_REPORT.md` detalla qué está validado y qué no.
+Estado de la Fase 7: cumplida. EA 5 queda 0,2 cm afuera en un punto; las dos opciones aproximadas, ecuación inercial y celdas de distinto tamaño, no llegan a la precisión pedida y se rotulan así. `docs/VALIDATION_REPORT.md` detalla qué está validado y qué no.
 
 Estado de la Fase 8: cumplida. Informe PDF reproducible byte a byte, perfiles y caudales por sección, comparación de corridas, peligrosidad, tablas CSV y video del mapa y de la Vista 3D.
 

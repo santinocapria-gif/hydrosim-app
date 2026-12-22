@@ -50,7 +50,7 @@ Aplicación:
 
 ### Limitaciones conocidas
 - **La placa de video no se probó en una real**: el entorno de desarrollo sólo tiene un emulador.
-- Las celdas más grandes son una aproximación: en la validación el nivel máximo cambió hasta 10 cm. No se combinan con la ecuación inercial ni con la placa de video.
+- Las celdas más grandes son una aproximación: en la validación el nivel máximo cambió hasta 10 cm y la llegada, hasta 2,7 horas de 48. Si se agrandan pocas, la corrida tarda más; el armado de la malla lo avisa. No se combinan con la ecuación inercial ni con la placa de video.
 
 ## [Sin publicar] — Fase 8: Postproceso
 ### Agregado

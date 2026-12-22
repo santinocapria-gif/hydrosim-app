@@ -303,6 +303,13 @@ fn larger_cells_where_detail_is_not_needed() {
     assert!(detailed.active_cells > mixed.active_cells);
     assert_eq!(detailed.uniform_cells, mixed.uniform_cells);
 
+    // Si casi ninguna se agranda, la corrida puede tardar más: se avisa.
+    let slow = |w: &[String]| w.iter().any(|w| w.contains("tardar más"));
+    assert!(!slow(&mixed.warnings), "{:?}", mixed.warnings);
+    p.surface_models[0].cell_size = 4.0;
+    let (few, _) = go(&p, "pocas");
+    assert!(slow(&few.warnings), "{:?}", few.warnings);
+
     p.surface_models[0].equations = Equations::LocalInertial;
     assert!(p.surface_models[0].validate().is_err());
 }

@@ -62,7 +62,7 @@ pub fn larger_cells() -> Result<Outcome> {
     let mut o = Outcome::new(
         "bloques",
         "Celdas más grandes donde el detalle no hace falta",
-        Kind::Exact,
+        Kind::Study,
         "La opción que agranda celdas lejos del contorno, donde el terreno es parejo. En el cuenco
          de Thacker, la mitad del dominio tiene celdas del doble y el agua cruza el cambio de
          tamaño en cada vuelta. En EA 2, EA 4 y EA 5 se compara con la misma malla sin agrandar y,

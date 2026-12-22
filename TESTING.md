@@ -46,9 +46,9 @@ Casos con solución exacta (ahora en `crates/hs-validation`; L1 relativo salvo i
 | Lago en reposo, lecho irregular con isla y obstáculos | 40×30 | velocidad < 1e-10 m/s | equilibrio, 1.º y 2.º orden |
 | Ritter (rotura sobre seco) | 200 / 400 / 800 | 2,5 / 1,3 / 0,65 mm medio sobre 1 m | frente seco |
 | Stoker (rotura sobre mojado) | 200 / 400 / 800 | 2,8 / 1,4 / 0,68 mm medio sobre 1 m | salto |
-| Thacker (plano que rota, un período) | 50² / 100² / 200² | 4,9 / 1,7 / 0,6 % | seco/mojado 2D |
+| Thacker (plano que rota, un período) | 50² / 100² / 200² | 4,9 / 1,3 / 0,5 % | seco/mojado 2D |
 | MacDonald subcrítico | 50 / 100 / 200 | 0,11 / 0,04 / 0,015 % | fricción, caudal y nivel impuestos |
-| MacDonald supercrítico | 50 / 100 / 200 | 0,11 / 0,07 / 0,06 % | fricción, descarga libre |
+| MacDonald supercrítico | 50 / 100 / 200 | 0,08 / 0,06 / 0,07 % | fricción, descarga libre |
 | Lámina delgada en ladera | 60 | < 0,5 % del tirante normal | escalones mayores que el tirante |
 | Onda cinemática (lluvia sobre plano) | 50 | −2,7 / −1,5 / −1,0 % de caudal a 0,4 / 0,6 / 0,8 tc; < 0,2 % en equilibrio | lluvia y salida |
 

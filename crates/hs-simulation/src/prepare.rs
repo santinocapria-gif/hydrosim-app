@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+/// Parte de las celdas desde la que agrandar no ahorra tiempo: cada paso cuesta
+/// más por celda (caso `bloques` de la validación: 42 % de las celdas, 41 % del
+/// tiempo; 80 %, 130 %).
+const COARSE_WORTH: f64 = 0.6;
+
 /// Lo necesario para correr un modelo, sin depender del archivo de proyecto:
 /// se guarda junto a los resultados para poder repetir la corrida.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +267,13 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
             "Celda de {} m menor que la del terreno ({:.3} m): no agrega detalle topográfico.",
             m.cell_size,
             dem.cell_size()
+        ));
+    }
+    let used_cells = report.active as f64 / report.uniform.max(1) as f64;
+    if m.coarsening.is_some() && used_cells > COARSE_WORTH {
+        warnings.push(format!(
+            "Las celdas más grandes sólo bajan la cantidad al {:.0} %: la corrida puede tardar más que con todas iguales.",
+            100.0 * used_cells
         ));
     }
     if report.no_terrain > 0 {
