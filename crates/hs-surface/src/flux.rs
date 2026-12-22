@@ -78,6 +78,22 @@ pub(crate) fn wall(s: State) -> EdgeFlux {
     (0.0, p, 0.0)
 }
 
+/// Pared a la derecha del estado.
+pub(crate) fn wall_after(s: State) -> Flux {
+    Flux {
+        normal_left: wall(s).1,
+        ..Default::default()
+    }
+}
+
+/// Pared a la izquierda del estado.
+pub(crate) fn wall_before(s: State) -> Flux {
+    Flux {
+        normal_right: wall(State { u: -s.u, ..s }).1,
+        ..Default::default()
+    }
+}
+
 /// Caída libre: aguas abajo seco, o sea régimen crítico en el borde.
 pub(crate) fn free_fall(s: State) -> EdgeFlux {
     let (m, p, t) = hllc(s.h, s.u, s.v, 0.0, s.u, s.v);

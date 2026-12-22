@@ -1,10 +1,11 @@
 //! Construcción de la malla: terreno, dominio, edificios, materiales y bordes.
 
-use crate::{BoundaryFace, Grid, Side};
+use crate::{BoundaryFace, Grid, MAX_LEVEL, Side};
 use hs_core::{HsError, HsResult};
 use hs_gis::Raster;
 use hs_model::vector::{Geometry, Vertex};
 use hs_vector::algo::{closest_on_segment, dist};
+use rayon::prelude::*;
 
 /// Tope de celdas: el solver usa unos 400 bytes por celda.
 pub const MAX_CELLS: usize = 20_000_000;
@@ -29,11 +30,28 @@ pub struct MeshInput<'a> {
     pub boundaries: Vec<&'a Geometry>,
     /// Asignar el resto del contorno a la condición `boundaries.len()`.
     pub perimeter: bool,
+    /// Agrandar celdas donde el detalle no hace falta; `None` = malla uniforme.
+    pub coarsen: Option<Coarsen<'a>>,
+}
+
+/// Qué queda a la resolución fina al agrandar celdas, además de lo que exige
+/// [`Grid::coarsen`].
+pub struct Coarsen<'a> {
+    /// Celdas hasta 2, 4 u 8 veces más grandes (1, 2 o 3).
+    pub levels: u8,
+    /// Desnivel que se puede perder dentro de una celda grande (m).
+    pub relief: f64,
+    /// Polígonos donde todas las celdas son finas.
+    pub detail: Vec<&'a Geometry>,
+    /// Puntos cuya celda es fina: bocas de la red.
+    pub points: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeshReport {
     pub active: usize,
+    /// Celdas activas que tendría la malla uniforme.
+    pub uniform: usize,
     /// Celdas ocupadas por edificios.
     pub blocked: usize,
     /// Edificios dentro del dominio que no llegan a ocupar ninguna celda.
@@ -164,6 +182,7 @@ pub fn build(m: &MeshInput) -> HsResult<(Grid, MeshReport)> {
         material: vec![m.default_material; n],
         rain_factor: vec![1.0; n],
         faces: Vec::new(),
+        blocks: None,
     };
     let mut report = MeshReport::default();
     if let Some(d) = m.domain {
@@ -172,26 +191,36 @@ pub fn build(m: &MeshInput) -> HsResult<(Grid, MeshReport)> {
 
     // Cota: promedio del terreno dentro de la celda.
     let k = (dx / dem.cell_size() - 1e-9).ceil().max(1.0) as usize;
-    for c in 0..n {
-        if !g.active[c] {
-            continue;
-        }
-        let [x, y] = g.center(c);
-        let (mut sum, mut valid) = (0.0, 0);
-        for s in 0..k * k {
-            let off = |i: usize| ((i as f64 + 0.5) / k as f64 - 0.5) * dx;
-            if let Some(z) = dem.sample_bilinear(x + off(s % k), y + off(s / k)) {
-                sum += z;
-                valid += 1;
-            }
-        }
-        if valid * 2 >= k * k {
-            g.z[c] = sum / valid as f64;
-        } else {
-            g.active[c] = false;
-            report.no_terrain += 1;
-        }
-    }
+    let off = |i: usize| ((i as f64 + 0.5) / k as f64 - 0.5) * dx;
+    report.no_terrain =
+        g.z.par_chunks_mut(nx)
+            .zip(g.active.par_chunks_mut(nx))
+            .enumerate()
+            .map(|(j, (z, active))| {
+                let y = origin[1] - (j as f64 + 0.5) * dx;
+                let mut missing = 0;
+                for i in 0..nx {
+                    if !active[i] {
+                        continue;
+                    }
+                    let x = origin[0] + (i as f64 + 0.5) * dx;
+                    let (mut sum, mut valid) = (0.0, 0);
+                    for s in 0..k * k {
+                        if let Some(z) = dem.sample_bilinear(x + off(s % k), y + off(s / k)) {
+                            sum += z;
+                            valid += 1;
+                        }
+                    }
+                    if valid * 2 >= k * k {
+                        z[i] = sum / valid as f64;
+                    } else {
+                        active[i] = false;
+                        missing += 1;
+                    }
+                }
+                missing
+            })
+            .sum();
 
     // Edificios: bloquean las celdas que ocupan en al menos la mitad.
     let mut cover = vec![0u16; n];
@@ -264,9 +293,41 @@ pub fn build(m: &MeshInput) -> HsResult<(Grid, MeshReport)> {
             }
         }
     }
+    report.uniform = g.active_cells();
+    if let Some(m) = &m.coarsen {
+        g = coarsen(&g, m)?;
+    }
     report.active = g.active_cells();
     g.validate()?;
     Ok((g, report))
+}
+
+fn coarsen(g: &Grid, m: &Coarsen) -> HsResult<Grid> {
+    if m.levels > MAX_LEVEL {
+        return bad("las celdas pueden ser a lo sumo 8 veces más grandes que las finas");
+    }
+    if !(m.relief.is_finite() && m.relief >= 0.0) {
+        return bad("el desnivel que se puede perder debe ser positivo o cero");
+    }
+    let mut detail = vec![false; g.len()];
+    for p in &m.detail {
+        fill(p, g.origin, g.dx, (g.nx, g.ny), |i, j| {
+            detail[j * g.nx + i] = true;
+        });
+    }
+    // Un polígono más chico que una celda puede no encerrar ningún centro.
+    let corners = m.detail.iter().flat_map(|p| rings(p)).flatten();
+    for p in m
+        .points
+        .iter()
+        .copied()
+        .chain(corners.map(|v| [v[0], v[1]]))
+    {
+        if let Some(c) = g.cell_near(p, 1.0) {
+            detail[c] = true;
+        }
+    }
+    Ok(g.coarsen(m.levels, m.relief, &detail))
 }
 
 /// La lluvia sobre cada grupo de celdas de edificio se reparte por igual entre
@@ -307,5 +368,5 @@ fn spread_roofs(g: &mut Grid, blocked: &[bool]) -> f64 {
             g.rain_factor[*k] += cells as f64 / around.len() as f64;
         }
     }
-    lost as f64 * g.cell_area()
+    lost as f64 * g.fine_area()
 }

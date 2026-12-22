@@ -233,6 +233,6 @@ impl Solver {
                 clipped
             })
             .collect();
-        self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.cell_area();
+        self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.fine_area();
     }
 }

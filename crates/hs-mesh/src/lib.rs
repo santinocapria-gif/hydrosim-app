@@ -1,7 +1,10 @@
-//! `hs-mesh`: malla hidráulica cartesiana uniforme (ADR-005).
+//! `hs-mesh`: malla hidráulica cartesiana, uniforme o con bloques
+//! anidados 2:1 (ADR-005).
 
+mod blocks;
 mod build;
 mod grid;
 
-pub use build::{MAX_CELLS, MeshInput, MeshReport, build};
+pub use blocks::{BLOCK, Blocks, MAX_LEVEL, SIDE};
+pub use build::{Coarsen, MAX_CELLS, MeshInput, MeshReport, build};
 pub use grid::{BoundaryFace, Grid, Side};

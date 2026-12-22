@@ -136,9 +136,7 @@ pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
         // Corridas anteriores a la Fase 6: se rearma la misma malla.
         let p = prepare(&job)?;
         let g = &p.grid;
-        let z = (0..g.len())
-            .map(|c| if g.active[c] { g.z[c] as f32 } else { f32::NAN })
-            .collect();
+        let z = g.raster(|c| g.z[c] as f32);
         let geo = GeoTransform::north_up(g.origin[0], g.origin[1], g.dx);
         Raster::new(g.nx, g.ny, geo, p.crs.clone(), z)?
     };

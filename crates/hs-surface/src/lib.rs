@@ -15,6 +15,7 @@
 
 pub mod accel;
 mod accelerated;
+mod blocks;
 mod flux;
 mod inertial;
 mod solver;

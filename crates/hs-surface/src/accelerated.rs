@@ -43,6 +43,11 @@ impl Solver {
         &mut self,
         build: impl FnOnce(&Setup) -> HsResult<Box<dyn Accelerator>>,
     ) -> HsResult<()> {
+        if self.links.is_some() {
+            return Err(HsError::InvalidInput(
+                "la placa de video sólo calcula mallas con todas las celdas iguales".into(),
+            ));
+        }
         let mut edges = Vec::new();
         for (boundary, faces) in self.edges.iter().enumerate() {
             for f in faces {
@@ -236,7 +241,7 @@ impl Solver {
         d.dt_min = d.dt_min.min(did.dt_min);
         d.max_froude = d.max_froude.max(did.max_froude);
         d.drained += did.drained;
-        d.clipped_m3 += did.clipped as f64 * UNIT * self.g.cell_area();
+        d.clipped_m3 += did.clipped as f64 * UNIT * self.g.fine_area();
         d.above_curve_m = d.above_curve_m.max(did.above_curve);
         self.time += did.seconds;
         self.apply_due_sources();
@@ -290,7 +295,7 @@ impl Solver {
             x.arrival[c] = if arrival < 0.0 { f64::NAN } else { arrival };
             x.froude[c] = froude;
         }
-        let cell = UNIT * self.g.cell_area();
+        let cell = UNIT * self.g.fine_area();
         let mut faces = s.edges.iter();
         for (b, e) in self.edges.iter().enumerate() {
             let mut sums = [0u64; 2];

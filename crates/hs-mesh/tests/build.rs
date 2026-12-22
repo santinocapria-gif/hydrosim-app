@@ -35,6 +35,7 @@ fn input(dem: &Raster, cell_size: f64) -> MeshInput<'_> {
         zones: vec![],
         boundaries: vec![],
         perimeter: false,
+        coarsen: None,
     }
 }
 

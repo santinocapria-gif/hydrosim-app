@@ -410,7 +410,6 @@ impl Coupled {
     /// Intercambio de todas las bocas durante un paso `d` de la superficie, a
     /// `elapsed` segundos del inicio de una ventana de `dt`.
     fn exchange(&mut self, d: f64, elapsed: f64, dt: f64) {
-        let cell_area = self.surface.grid().cell_area();
         for (k, c) in self.connections.iter().enumerate() {
             let Some(i) = self.node_of[c.node] else {
                 continue;
@@ -418,6 +417,7 @@ impl Coupled {
             let n = &mut self.nodes[i];
             let depth = self.surface.free_depth(c.cell);
             let bed = self.surface.bed(c.cell);
+            let cell_area = self.surface.grid().area(c.cell);
             let surface = bed + depth;
             // Nivel del nodo contando lo entregado que todavía no se ve.
             let area = n.model.area_at(n.head - n.model.invert);

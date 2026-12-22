@@ -225,7 +225,7 @@ pub fn thacker() -> Result<Outcome> {
                 (s.depth(c) - depth(x, y, period)).abs()
             })
             .sum();
-        e.push(diff * g.cell_area() / v0);
+        e.push(diff * g.area(c) / v0);
         o.mass.push(mass_error(&s));
     }
     o.at_most("Error relativo, 200 × 200", e[2] * 100.0, 3.0, 2, "%");

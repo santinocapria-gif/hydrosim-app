@@ -544,9 +544,7 @@ struct Maps<'a> {
 impl Maps<'_> {
     fn write(&self, f: Field, v: impl Fn(usize) -> f64) -> HsResult<()> {
         let g = self.grid;
-        let data = (0..g.len())
-            .map(|c| if g.active[c] { v(c) as f32 } else { f32::NAN })
-            .collect();
+        let data = g.raster(|c| v(c) as f32);
         let geo = GeoTransform::north_up(g.origin[0], g.origin[1], g.dx);
         let r = Raster::new(g.nx, g.ny, geo, self.crs.clone(), data)?;
         write_geotiff(&self.out.join(f.file()), &r)

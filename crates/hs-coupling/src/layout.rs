@@ -46,7 +46,7 @@ pub fn layout(n: &Network, g: &Grid) -> HsResult<Layout> {
     let mut place = |name: &str, p: [f64; 2]| {
         let c = g.cell_near(p, REACH)?;
         let [x, y] = g.center(c);
-        if (x - p[0]).abs().max((y - p[1]).abs()) > 0.5001 * g.dx {
+        if (x - p[0]).abs().max((y - p[1]).abs()) > 0.5001 * g.size(c) {
             moved.push(name.to_string());
         }
         Some(c)

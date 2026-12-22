@@ -1,6 +1,7 @@
 //! Integración en el tiempo, fuentes y balance.
 
 use crate::accelerated::Accelerated;
+use crate::blocks::Links;
 use crate::flux::{self, Flux, State};
 use crate::inertial;
 use hs_core::{HsError, HsResult, MassLedger, MassTerm, NeumaierSum};
@@ -96,7 +97,7 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    const EMPTY: Self = Self {
+    pub const EMPTY: Self = Self {
         lo: usize::MAX,
         hi: 0,
     };
@@ -141,14 +142,14 @@ impl Span {
 /// terreno no se toca.
 #[derive(Debug, Default)]
 pub(crate) struct Region {
-    /// Lo mojado al empezar el paso, por fila.
-    wet: Vec<Span>,
+    /// Lo mojado al empezar el paso, por fila (o bloque).
+    pub wet: Vec<Span>,
     /// Con margen: celdas que se calculan.
     pub cells: Vec<Span>,
     /// También las del paso anterior, cuyos flujos hay que borrar.
     pub faces: Vec<Span>,
     /// El agua cambió en cualquier lado (lluvia, estado nuevo).
-    everywhere: bool,
+    pub everywhere: bool,
 }
 
 impl Region {
@@ -185,9 +186,9 @@ impl Region {
 
 /// Pendientes ya aplicadas: valores de la celda en sus dos caras de un eje.
 #[derive(Debug, Clone, Copy, Default)]
-struct Faces {
-    lo: State,
-    hi: State,
+pub(crate) struct Faces {
+    pub lo: State,
+    pub hi: State,
 }
 
 /// Variables conservadas; `qy` positivo hacia el sur (filas crecientes).
@@ -221,13 +222,13 @@ pub struct Solver {
     pub(crate) retained: Vec<f64>,
     infiltration: Vec<InfiltrationState>,
     /// Tirante, cota del agua y velocidades al empezar la etapa.
-    level: Vec<Level>,
-    rx: Vec<Faces>,
-    ry: Vec<Faces>,
+    pub(crate) level: Vec<Level>,
+    pub(crate) rx: Vec<Faces>,
+    pub(crate) ry: Vec<Faces>,
     pub(crate) fx: Vec<Flux>,
     pub(crate) fy: Vec<Flux>,
     /// Fracción de la salida que cada celda puede entregar.
-    supply: Vec<f64>,
+    pub(crate) supply: Vec<f64>,
     pub(crate) ledger: MassLedger,
     /// Volumen entrante y saliente por condición de borde (m³).
     pub(crate) edge_volumes: Vec<[NeumaierSum; 2]>,
@@ -235,6 +236,10 @@ pub struct Solver {
     pub(crate) diag: Diagnostics,
     pub(crate) previous: inertial::Previous,
     pub(crate) region: Region,
+    /// Vecindades de una malla con bloques; las de la uniforme se calculan.
+    pub(crate) links: Option<Box<Links>>,
+    /// Celdas por fila, o por bloque: la unidad de reparto entre núcleos.
+    pub(crate) row: usize,
     pub(crate) accel: Option<Accelerated>,
 }
 
@@ -313,14 +318,24 @@ impl Solver {
             .filter(|c| grid.active[*c])
             .map(|c| grid.z[c])
             .fold(f64::INFINITY, f64::min);
+        if grid.blocks.is_some() && p.equations == Equations::LocalInertial {
+            return bad("la inercial local necesita todas las celdas del mismo tamaño");
+        }
+        let links = Links::new(grid).map(Box::new);
+        let (faces_x, faces_y) = links
+            .as_ref()
+            .map_or(((grid.nx + 1) * grid.ny, grid.nx * (grid.ny + 1)), |l| {
+                l.count()
+            });
+        let row = grid.row();
         let mut g = grid.clone();
         for (z, active) in g.z.iter_mut().zip(&g.active) {
             *z = if *active { *z - datum } else { 0.0 };
         }
         Ok(Self {
             edge_volumes: vec![Default::default(); boundaries.len()],
-            fx: vec![Flux::default(); (g.nx + 1) * g.ny],
-            fy: vec![Flux::default(); g.nx * (g.ny + 1)],
+            fx: vec![Flux::default(); faces_x],
+            fy: vec![Flux::default(); faces_y],
             level: vec![[0.0; 4]; n],
             rx: vec![Faces::default(); n],
             ry: vec![Faces::default(); n],
@@ -346,7 +361,9 @@ impl Solver {
             source_time: 0.0,
             infiltration,
             previous: Default::default(),
-            region: Region::new(grid.ny),
+            region: Region::new(n / row),
+            links,
+            row,
             accel: None,
             ledger: MassLedger::new(0.0),
             diag: Diagnostics {
@@ -430,11 +447,15 @@ impl Solver {
     /// Volumen de agua sobre el terreno (m³), a la última sincronización.
     pub fn storage(&self) -> f64 {
         let mut s = NeumaierSum::default();
-        for (u, r) in self.u.iter().zip(&self.retained) {
-            s.add(u.h);
-            s.add(*r);
+        let rows = self.u.chunks(self.row).zip(self.retained.chunks(self.row));
+        for (j, (us, rs)) in rows.enumerate() {
+            let area = self.g.row_size(j).powi(2);
+            for (u, r) in us.iter().zip(rs) {
+                s.add(u.h * area);
+                s.add(*r * area);
+            }
         }
-        s.value() * self.g.cell_area()
+        s.value() * self.g.fine_area()
     }
 
     /// Tirante que puede moverse, sin la lámina retenida (m).
@@ -452,7 +473,7 @@ impl Solver {
     /// El agua que entra no trae cantidad de movimiento horizontal.
     pub fn exchange(&mut self, c: usize, volume_m3: f64) -> f64 {
         assert!(self.g.active[c] && volume_m3.is_finite());
-        let area = self.g.cell_area();
+        let area = self.g.area(c);
         self.refresh(c);
         let u = &mut self.u[c];
         let old = u.h;
@@ -469,7 +490,7 @@ impl Solver {
             u.qy *= r;
         }
         let applied = (u.h - old) * area;
-        let (i, j) = (c % self.g.nx, c / self.g.nx);
+        let (i, j) = (c % self.row, c / self.row);
         self.region.cells[j] = self.region.cells[j].join(Span::one(i));
         let term = if applied >= 0.0 {
             MassTerm::NetworkInflow
@@ -543,8 +564,9 @@ impl Solver {
 
     fn stable_dt(&mut self) -> f64 {
         let h_dry = self.p.h_dry;
-        let nx = self.g.nx;
+        let nx = self.row;
         let rows = rows_per_task(nx);
+        let g = &self.g;
         // En la inercial local la velocidad del agua no limita el paso.
         let (advection, courant) = match self.p.equations {
             Equations::Full => (1.0, self.p.courant),
@@ -582,6 +604,8 @@ impl Solver {
                     }
                     best.2 = best.2.max(norm(a, b) / c);
                 }
+                // Una celda más grande tarda más en cruzarse.
+                best.0 /= g.row_size(j);
                 best
             })
             .reduce(
@@ -605,7 +629,10 @@ impl Solver {
                 }
             }
         }
-        self.region.update(nx);
+        match &self.links {
+            None => self.region.update(nx),
+            Some(l) => self.region.update_blocks(l),
+        }
         // Lo que está por entrar por los bordes también limita el paso.
         for (b, e) in self.boundaries.iter().zip(&self.edges) {
             match b {
@@ -666,7 +693,7 @@ impl Solver {
             self.stage(dt, t, 1.0);
         } else {
             // Heun: media entre el estado inicial y dos pasos de Euler.
-            let nx = self.g.nx;
+            let nx = self.row;
             let rows = rows_per_task(nx);
             self.old
                 .par_chunks_mut(nx)
@@ -701,17 +728,34 @@ impl Solver {
 
     /// Etapa de Euler. `weight` es el peso de sus flujos en el balance.
     fn stage(&mut self, dt: f64, t: f64, weight: f64) {
-        self.reconstruct();
-        self.fluxes();
+        self.levels();
+        if let Some(l) = self.links.take() {
+            self.reconstruct_blocks(&l);
+            self.fluxes_blocks(&l);
+            self.links = Some(l);
+        } else {
+            self.reconstruct();
+            self.fluxes();
+        }
         self.edge_fluxes(t);
-        self.limit_outflow(dt);
+        if let Some(l) = self.links.take() {
+            self.limit_outflow_blocks(&l, dt);
+            self.links = Some(l);
+        } else {
+            self.limit_outflow(dt);
+        }
         self.record_edges(dt * weight);
-        self.update(dt, weight);
+        if let Some(l) = self.links.take() {
+            self.update_blocks(&l, dt, weight);
+            self.links = Some(l);
+        } else {
+            self.update(dt, weight);
+        }
     }
 
-    fn reconstruct(&mut self) {
+    fn levels(&mut self) {
         let h_dry = self.p.h_dry;
-        let nx = self.g.nx;
+        let nx = self.row;
         let rows = rows_per_task(nx);
         let spans = &self.region.cells;
         self.level
@@ -726,8 +770,19 @@ impl Solver {
                     level[i] = [u[i].h, z[i] + u[i].h, a, b];
                 }
             });
+    }
+
+    pub(crate) fn second_order(&self) -> bool {
+        self.p.order == Order::Second
+    }
+
+    fn reconstruct(&mut self) {
+        let h_dry = self.p.h_dry;
+        let nx = self.g.nx;
+        let rows = rows_per_task(nx);
+        let spans = &self.region.cells;
         let (g, level) = (&self.g, &self.level);
-        let second = self.p.order == Order::Second;
+        let second = self.second_order();
         self.rx
             .par_chunks_mut(nx)
             .zip(self.ry.par_chunks_mut(nx))
@@ -809,23 +864,6 @@ impl Solver {
         let (nx, ny, h_dry) = (g.nx, g.ny, self.p.h_dry);
         let rows = rows_per_task(nx);
         let (rx, ry) = (&self.rx, &self.ry);
-        let face = |a: usize, b: usize, l: State, r: State| {
-            if u[a].h < h_dry && u[b].h < h_dry {
-                return Flux::default();
-            }
-            let mut f = flux::interior(l, r);
-            // El agua por debajo del umbral seco no se mueve.
-            if u[if f.mass > 0.0 { a } else { b }].h < h_dry {
-                f.mass = 0.0;
-                f.tangential = 0.0;
-            }
-            f
-        };
-        let wall_lo = |s: State| {
-            // Pared a la izquierda: `u` hacia afuera es negativa.
-            let (_, p, _) = flux::wall(State { u: -s.u, ..s });
-            p
-        };
         let spans = &self.region.faces;
         self.fx
             .par_chunks_mut(nx + 1)
@@ -837,15 +875,9 @@ impl Solver {
                     let l = (i > 0 && g.active[j * nx + i - 1]).then(|| j * nx + i - 1);
                     let r = (i < nx && g.active[j * nx + i]).then(|| j * nx + i);
                     *f = match (l, r) {
-                        (Some(a), Some(b)) => face(a, b, rx[a].hi, rx[b].lo),
-                        (Some(a), None) => Flux {
-                            normal_left: flux::wall(rx[a].hi).1,
-                            ..Default::default()
-                        },
-                        (None, Some(b)) => Flux {
-                            normal_right: wall_lo(rx[b].lo),
-                            ..Default::default()
-                        },
+                        (Some(a), Some(b)) => between(u, h_dry, a, b, rx[a].hi, rx[b].lo),
+                        (Some(a), None) => flux::wall_after(rx[a].hi),
+                        (None, Some(b)) => flux::wall_before(rx[b].lo),
                         (None, None) => Flux::default(),
                     };
                 }
@@ -860,15 +892,9 @@ impl Solver {
                     let l = (j > 0 && g.active[(j - 1) * nx + i]).then(|| (j - 1) * nx + i);
                     let r = (j < ny && g.active[j * nx + i]).then(|| j * nx + i);
                     *f = match (l, r) {
-                        (Some(a), Some(b)) => face(a, b, ry[a].hi, ry[b].lo),
-                        (Some(a), None) => Flux {
-                            normal_left: flux::wall(ry[a].hi).1,
-                            ..Default::default()
-                        },
-                        (None, Some(b)) => Flux {
-                            normal_right: wall_lo(ry[b].lo),
-                            ..Default::default()
-                        },
+                        (Some(a), Some(b)) => between(u, h_dry, a, b, ry[a].hi, ry[b].lo),
+                        (Some(a), None) => flux::wall_after(ry[a].hi),
+                        (None, Some(b)) => flux::wall_before(ry[b].lo),
                         (None, None) => Flux::default(),
                     };
                 }
@@ -879,6 +905,11 @@ impl Solver {
     /// saliente respecto del eje.
     pub(crate) fn locate(&self, f: &EdgeFace) -> (usize, bool, f64) {
         let (nx, c) = (self.g.nx, f.cell);
+        if let Some(l) = &self.links {
+            let x_axis = matches!(f.side, Side::West | Side::East);
+            let ahead = matches!(f.side, Side::East | Side::South);
+            return (l.edge(c, f.side), x_axis, if ahead { 1.0 } else { -1.0 });
+        }
         let (i, j) = (c % nx, c / nx);
         match f.side {
             Side::West => (j * (nx + 1) + i, true, -1.0),
@@ -1070,40 +1101,19 @@ impl Solver {
                     }
                     let x = j * (nx + 1) + i;
                     let (w, e, n, s) = (&fx[x], &fx[x + 1], &fy[c], &fy[c + nx]);
-                    let mut h = u.h - k * ((e.mass - w.mass) + (s.mass - n.mass));
-                    if h < 0.0 {
-                        clipped -= h;
-                        h = 0.0;
-                    }
-                    if h < h_dry {
-                        *u = Cell {
-                            h,
-                            qx: 0.0,
-                            qy: 0.0,
-                        };
-                        continue;
-                    }
-                    // Pendiente de fondo dentro de la celda.
-                    let (a, b) = (&rx[c], &ry[c]);
-                    let sx = 0.5 * G * (a.lo.h + a.hi.h) * (a.hi.z - a.lo.z);
-                    let sy = 0.5 * G * (b.lo.h + b.hi.h) * (b.hi.z - b.lo.z);
-                    let qx = u.qx
-                        - k * ((e.normal_left - w.normal_right + sx)
-                            + (s.tangential - n.tangential));
-                    let qy = u.qy
-                        - k * ((s.normal_left - n.normal_right + sy)
-                            + (e.tangential - w.tangential));
-                    let r = friction(h, norm(qx, qy), g.manning[c], dt);
-                    *u = Cell {
-                        h,
-                        qx: qx * r,
-                        qy: qy * r,
-                    };
+                    let lost;
+                    (*u, lost) = advance_cell(
+                        u,
+                        [w, e, n, s],
+                        (&rx[c], &ry[c]),
+                        (k, dt, h_dry, g.manning[c]),
+                    );
+                    clipped += lost;
                 }
                 clipped
             })
             .collect();
-        self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.cell_area() * weight;
+        self.diag.clipped_m3 += clipped.iter().sum::<f64>() * g.fine_area() * weight;
     }
 
     /// Lluvia e infiltración acumuladas desde la última aplicación.
@@ -1127,7 +1137,7 @@ impl Solver {
         self.pull_depths();
         self.region.everywhere = true;
         let (g, materials) = (&self.g, &self.materials);
-        let nx = g.nx;
+        let nx = self.row;
         let rows = rows_per_task(nx);
         let sums: Vec<(f64, f64)> = self
             .u
@@ -1138,6 +1148,7 @@ impl Solver {
             .with_min_len(rows)
             .map(|(j, ((us, rs), states))| {
                 let (mut fell, mut lost) = (NeumaierSum::default(), NeumaierSum::default());
+                let area = g.row_size(j).powi(2);
                 for (i, u) in us.iter_mut().enumerate() {
                     let c = j * nx + i;
                     if !g.active[c] {
@@ -1145,11 +1156,11 @@ impl Solver {
                     }
                     let m = &materials[g.material[c] as usize];
                     let p = rain * g.rain_factor[c];
-                    fell.add(p);
+                    fell.add(p * area);
                     let before = u.h + rs[i];
                     let inf =
                         (states[i].step(&m.infiltration, dt, p / dt, before) * dt).min(before + p);
-                    lost.add(inf);
+                    lost.add(inf * area);
                     // Primero se llena la depresión; el resto escurre.
                     let total = (before + p - inf).max(0.0);
                     let retained = total.min(m.depression_m);
@@ -1171,7 +1182,7 @@ impl Solver {
             fell.add(a);
             lost.add(b);
         }
-        let area = g.cell_area();
+        let area = g.fine_area();
         self.ledger
             .record(MassTerm::Precipitation, fell.value() * area);
         self.ledger
@@ -1180,7 +1191,7 @@ impl Solver {
     }
 
     fn track(&mut self) {
-        let nx = self.g.nx;
+        let nx = self.row;
         let rows = rows_per_task(nx);
         let (u, retained, h_dry, t) = (&self.u, &self.retained, self.p.h_dry, self.time);
         let (spans, everywhere) = (&self.region.cells, self.region.everywhere);
@@ -1216,6 +1227,59 @@ impl Solver {
     }
 }
 
+/// Flujo entre las celdas `a` y `b`, con sus estados en la cara.
+#[inline]
+pub(crate) fn between(u: &[Cell], h_dry: f64, a: usize, b: usize, l: State, r: State) -> Flux {
+    if u[a].h < h_dry && u[b].h < h_dry {
+        return Flux::default();
+    }
+    let mut f = flux::interior(l, r);
+    // El agua por debajo del umbral seco no se mueve.
+    if u[if f.mass > 0.0 { a } else { b }].h < h_dry {
+        f.mass = 0.0;
+        f.tangential = 0.0;
+    }
+    f
+}
+
+/// Estado de una celda después de una etapa, y la lámina agregada al llevar a
+/// cero un tirante negativo. `faces` son los flujos al oeste, este, norte y sur;
+/// `values`, los de la celda en sus caras por eje; al final, paso sobre tamaño
+/// de celda, paso, umbral seco y Manning.
+#[inline]
+pub(crate) fn advance_cell(
+    u: &Cell,
+    [w, e, n, s]: [&Flux; 4],
+    (a, b): (&Faces, &Faces),
+    (k, dt, h_dry, manning): (f64, f64, f64, f64),
+) -> (Cell, f64) {
+    let mut h = u.h - k * ((e.mass - w.mass) + (s.mass - n.mass));
+    let mut clipped = 0.0;
+    if h < 0.0 {
+        clipped = -h;
+        h = 0.0;
+    }
+    if h < h_dry {
+        let still = Cell {
+            h,
+            ..Default::default()
+        };
+        return (still, clipped);
+    }
+    // Pendiente de fondo dentro de la celda.
+    let sx = 0.5 * G * (a.lo.h + a.hi.h) * (a.hi.z - a.lo.z);
+    let sy = 0.5 * G * (b.lo.h + b.hi.h) * (b.hi.z - b.lo.z);
+    let qx = u.qx - k * ((e.normal_left - w.normal_right + sx) + (s.tangential - n.tangential));
+    let qy = u.qy - k * ((s.normal_left - n.normal_right + sy) + (e.tangential - w.tangential));
+    let r = friction(h, norm(qx, qy), manning, dt);
+    let moved = Cell {
+        h,
+        qx: qx * r,
+        qy: qy * r,
+    };
+    (moved, clipped)
+}
+
 fn velocity(u: &Cell, h_dry: f64) -> (f64, f64) {
     if u.h < h_dry {
         (0.0, 0.0)
@@ -1244,11 +1308,11 @@ fn friction(h: f64, q: f64, manning: f64, dt: f64) -> f64 {
 }
 
 /// Tirante, cota del agua, velocidad normal y tangencial de una celda.
-type Level = [f64; 4];
+pub(crate) type Level = [f64; 4];
 
 impl Faces {
     /// Sin pendientes.
-    fn flat(s: &Level, z: f64) -> Self {
+    pub fn flat(s: &Level, z: f64) -> Self {
         let s = State {
             h: s[0],
             z,
@@ -1259,14 +1323,20 @@ impl Faces {
     }
 }
 
+/// Cuánto vale la celda `n` para extender la superficie del agua de `s`, de 0 a
+/// 1: si es terreno seco o una película, su cota no es la de esa superficie.
+/// Continuo, para que cruzar el umbral seco no cambie el flujo de golpe.
+#[inline]
+pub(crate) fn wetness(n: &Level, s: &Level, h_dry: f64) -> f64 {
+    ((n[0] - h_dry) / (0.5 * s[0])).clamp(0.0, 1.0)
+}
+
 /// Reconstrucción lineal limitada en un eje. En un borde se usa la única
 /// diferencia disponible: sin ella la primera celda de una entrada queda de
 /// primer orden y el error de tirante crece al refinar (MacDonald).
-fn muscl(s: &Level, lo: Option<Level>, hi: Option<Level>, h_dry: f64) -> Faces {
-    // Con un solo vecino nada limita la pendiente: si es terreno seco o una
-    // película, su cota no es la superficie de esta misma agua. El peso es
-    // continuo para que cruzar el umbral seco no cambie el flujo de golpe.
-    let weight = |n: &Level| ((n[0] - h_dry) / (0.5 * s[0])).clamp(0.0, 1.0);
+pub(crate) fn muscl(s: &Level, lo: Option<Level>, hi: Option<Level>, h_dry: f64) -> Faces {
+    // Con un solo vecino nada limita la pendiente.
+    let weight = |n: &Level| wetness(n, s, h_dry);
     let mut d = [0.0; 4];
     match (&lo, &hi) {
         (Some(a), Some(b)) => {
