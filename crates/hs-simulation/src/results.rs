@@ -142,6 +142,10 @@ pub struct Summary {
     pub wall_s: f64,
     pub cell_size: f64,
     pub active_cells: usize,
+    /// Celdas que tendría la malla con todas del tamaño más fino; `None` si es
+    /// así.
+    #[serde(default)]
+    pub uniform_cells: Option<usize>,
     pub blocked_cells: usize,
     pub duration_s: f64,
     #[serde(default)]
@@ -161,6 +165,13 @@ pub struct Summary {
     #[serde(default)]
     pub network: Option<NetworkSummary>,
     pub warnings: Vec<String>,
+}
+
+impl Summary {
+    /// Área donde se calculó (m²).
+    pub fn domain_m2(&self) -> f64 {
+        self.uniform_cells.unwrap_or(self.active_cells) as f64 * self.cell_size.powi(2)
+    }
 }
 
 /// Encabezados y columnas.

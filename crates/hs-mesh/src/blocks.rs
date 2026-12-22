@@ -9,7 +9,7 @@
 use crate::{BoundaryFace, Grid, Side};
 
 /// Celdas por lado de un bloque.
-pub const SIDE: usize = 8;
+pub const SIDE: usize = 4;
 /// Celdas de un bloque.
 pub const BLOCK: usize = SIDE * SIDE;
 /// Nivel más grueso: celdas 8 veces más grandes.
@@ -151,8 +151,9 @@ impl Grid {
     /// - no está marcado en `detail`, por celda;
     /// - todas son activas, y las que las rodean también;
     /// - tienen el mismo material;
-    /// - el terreno no se aparta más de `relief` m de un plano dentro de cada
-    ///   celda grande: un cordón o una zanja siguen a la resolución fina.
+    /// - el terreno, en la celda grande y lo que la rodea, no se aparta de un
+    ///   plano ni tiene escalones de más de `relief` m: un cordón o una zanja
+    ///   siguen a la resolución fina.
     ///
     /// Los bloques sin ninguna celda activa no se guardan.
     pub fn coarsen(&self, levels: u8, relief: f64, detail: &[bool]) -> Grid {
@@ -210,34 +211,49 @@ impl Grid {
     /// ¿Cada celda de `size` celdas finas de lado del bloque que empieza en
     /// (`x`, `y`) tiene un solo material y un terreno casi plano?
     fn smooth(&self, x: usize, y: usize, size: usize, relief: f64) -> bool {
-        let mid = 0.5 * (size - 1) as f64;
-        // Suma de los cuadrados de las distancias al centro, por eje.
-        let spread = size as f64
-            * (0..size)
-                .map(|i| (i as f64 - mid) * (i as f64 - mid))
-                .sum::<f64>();
         (0..BLOCK).all(|k| {
             let (x, y) = (x + k % SIDE * size, y + k / SIDE * size);
-            let cells = || {
-                (0..size * size).map(move |s| {
-                    let (i, j) = (s % size, s / size);
-                    let c = (y + j) * self.nx + x + i;
-                    (c, i as f64 - mid, j as f64 - mid)
-                })
-            };
             let material = self.material[y * self.nx + x];
-            if cells().any(|(c, ..)| self.material[c] != material) {
-                return false;
-            }
-            let (mut z, mut sx, mut sy) = (0.0, 0.0, 0.0);
-            for (c, i, j) in cells() {
-                z += self.z[c];
-                sx += self.z[c] * i;
-                sy += self.z[c] * j;
-            }
-            let (z, sx, sy) = (z / (size * size) as f64, sx / spread, sy / spread);
-            cells().all(|(c, i, j)| (self.z[c] - (z + sx * i + sy * j)).abs() <= relief)
+            let same = (y..y + size).all(|j| {
+                let row = j * self.nx + x;
+                self.material[row..row + size]
+                    .iter()
+                    .all(|m| *m == material)
+            });
+            // Con el entorno: dentro de una celda de 2×2 un escalón es
+            // idéntico a una pendiente.
+            same && self.roughness(x - size / 2, y - size / 2, 2 * size) <= relief
         })
+    }
+
+    /// Cuánto se aparta de un plano el terreno de un cuadro de `n` celdas de
+    /// lado: el mayor desvío de una celda, o del salto entre dos vecinas (m).
+    fn roughness(&self, x: usize, y: usize, n: usize) -> f64 {
+        let mid = 0.5 * (n - 1) as f64;
+        let z = |i: usize, j: usize| self.z[(y + j) * self.nx + x + i];
+        let cells = || (0..n * n).map(|k| (k % n, k / n));
+        let (mut mean, mut sx, mut sy) = (0.0, 0.0, 0.0);
+        for (i, j) in cells() {
+            mean += z(i, j);
+            sx += z(i, j) * (i as f64 - mid);
+            sy += z(i, j) * (j as f64 - mid);
+        }
+        // Suma de los cuadrados de las distancias al centro, por eje.
+        let spread = n as f64 * (0..n).map(|i| (i as f64 - mid).powi(2)).sum::<f64>();
+        let (mean, sx, sy) = (mean / (n * n) as f64, sx / spread, sy / spread);
+        cells()
+            .map(|(i, j)| {
+                let plane = mean + sx * (i as f64 - mid) + sy * (j as f64 - mid);
+                let mut off = (z(i, j) - plane).abs();
+                if i + 1 < n {
+                    off = off.max((z(i + 1, j) - z(i, j) - sx).abs());
+                }
+                if j + 1 < n {
+                    off = off.max((z(i, j + 1) - z(i, j) - sy).abs());
+                }
+                off
+            })
+            .fold(0.0, f64::max)
     }
 
     fn gather(&self, plan: &Plan, levels: u8) -> Grid {

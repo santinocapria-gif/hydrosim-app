@@ -198,6 +198,47 @@ pub struct BoundaryLine {
     pub condition: BoundaryCondition,
 }
 
+/// Celdas más grandes donde el detalle no hace falta. Quedan finas alrededor
+/// del contorno, los edificios, las bocas de la red, los cambios de material y
+/// las zonas de detalle ([`FeatureClass::Detail`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Coarsening {
+    /// Celdas hasta 2, 4 u 8 veces más grandes (1, 2 o 3).
+    pub levels: u8,
+    /// Cuánto puede apartarse el terreno de un plano, o cuánto puede medir un
+    /// escalón, dentro de una celda grande (m).
+    pub relief_m: f64,
+}
+
+impl Default for Coarsening {
+    fn default() -> Self {
+        Self {
+            levels: 2,
+            relief_m: 0.1,
+        }
+    }
+}
+
+impl Coarsening {
+    pub const MAX_LEVELS: u8 = 3;
+
+    /// Cuántas veces más grandes pueden ser las celdas.
+    pub fn factor(&self) -> u32 {
+        1 << self.levels
+    }
+
+    fn validate(&self) -> HsResult<()> {
+        check(
+            (1..=Self::MAX_LEVELS).contains(&self.levels),
+            "las celdas pueden ser hasta 2, 4 u 8 veces más grandes",
+        )?;
+        check(
+            self.relief_m.is_finite() && self.relief_m >= 0.0,
+            "el desnivel que se puede perder no puede ser negativo",
+        )
+    }
+}
+
 /// Modelo de superficie 2D: qué se discretiza y cómo se corre.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceModel {
@@ -227,6 +268,9 @@ pub struct SurfaceModel {
     pub network_step_s: Option<f64>,
     #[serde(default)]
     pub equations: Equations,
+    /// `None`: todas las celdas del mismo tamaño.
+    #[serde(default)]
+    pub coarsening: Option<Coarsening>,
 }
 
 impl SurfaceModel {
@@ -246,6 +290,13 @@ impl SurfaceModel {
             self.network_step_s.is_none_or(positive),
             "el paso de la red debe ser positivo",
         )?;
+        if let Some(c) = &self.coarsening {
+            c.validate()?;
+            check(
+                self.equations == Equations::Full,
+                "la inercial local necesita todas las celdas del mismo tamaño",
+            )?;
+        }
         for b in &self.boundaries {
             b.condition.validate().map_err(|e| match e {
                 HsError::InvalidInput(m) => {

@@ -3,7 +3,7 @@
 use hs_core::{HsError, HsResult};
 use hs_coupling::Layout;
 use hs_gis::{Crs, Raster, crs::transform};
-use hs_mesh::{Grid, MeshInput, MeshReport};
+use hs_mesh::{Coarsen, Grid, MeshInput, MeshReport};
 use hs_model::Project;
 use hs_model::hydrology::Hyetograph;
 use hs_model::network::Network;
@@ -54,6 +54,8 @@ impl Job {
             .chain(m.boundaries.iter().map(|b| b.line.layer))
             .chain(m.domain.map(|d| d.layer))
             .collect();
+        let detailed =
+            |v: &VectorLayer| m.coarsening.is_some() && v.count(FeatureClass::Detail) > 0;
         let mut p = Project::new(project.info.name.clone());
         p.info = project.info.clone();
         p.scenarios = project.scenarios.clone();
@@ -61,7 +63,7 @@ impl Job {
         p.vectors = project
             .vectors
             .iter()
-            .filter(|v| layers.contains(&v.id))
+            .filter(|v| layers.contains(&v.id) || detailed(v))
             .cloned()
             .collect();
         p.materials = project.materials.clone();
@@ -191,6 +193,29 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     for b in &m.boundaries {
         lines.push(feature(b.line, &format!("borde '{}'", b.name))?);
     }
+    let network =
+        m.network
+            .map(|id| {
+                let n =
+                    p.networks.iter().find(|n| n.id == id).ok_or_else(|| {
+                        HsError::InvalidInput("la red del modelo no existe".into())
+                    })?;
+                n.validate_to_run()
+                    .map_err(|e| HsError::InvalidInput(format!("red '{}': {e}", n.name)))?;
+                network_to_crs(n, crs, &mut warnings)
+            })
+            .transpose()?;
+    let coarsen = m.coarsening.map(|c| Coarsen {
+        levels: c.levels,
+        relief: c.relief_m,
+        detail: layers
+            .iter()
+            .flat_map(|l| &l.features)
+            .filter(|f| f.class == FeatureClass::Detail)
+            .map(|f| &f.geometry)
+            .collect(),
+        points: network.iter().flat_map(places).collect(),
+    });
     let (grid, report) = hs_mesh::build(&MeshInput {
         dem,
         cell_size: m.cell_size,
@@ -201,6 +226,7 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
         zones,
         boundaries: lines,
         perimeter: m.perimeter.is_some(),
+        coarsen,
     })?;
 
     for (b, n) in m.boundaries.iter().zip(&report.faces) {
@@ -255,16 +281,9 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     {
         warnings.push("La simulación termina antes que la tormenta.".into());
     }
-    let network =
-        m.network
-            .map(|id| {
-                let n =
-                    p.networks.iter().find(|n| n.id == id).ok_or_else(|| {
-                        HsError::InvalidInput("la red del modelo no existe".into())
-                    })?;
-                network_on(n, m, &grid, crs, &mut warnings)
-            })
-            .transpose()?;
+    let network = network
+        .map(|n| network_on(n, m, &grid, &mut warnings))
+        .transpose()?;
     let network_has_water = network.as_ref().is_some_and(|n| {
         n.network
             .nodes
@@ -318,16 +337,19 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     })
 }
 
+/// Dónde la red puede intercambiar agua con la superficie.
+fn places(n: &Network) -> impl Iterator<Item = [f64; 2]> {
+    let inlets = n.inlets.iter().map(|i| i.position);
+    inlets.chain(n.nodes.iter().map(|k| k.position))
+}
+
+/// `n` ya está en el CRS de la malla.
 fn network_on(
-    n: &Network,
+    n: Network,
     m: &SurfaceModel,
     grid: &Grid,
-    crs: &Crs,
     warnings: &mut Vec<String>,
 ) -> HsResult<PreparedNetwork> {
-    n.validate_to_run()
-        .map_err(|e| HsError::InvalidInput(format!("red '{}': {e}", n.name)))?;
-    let n = network_to_crs(n, crs, warnings)?;
     let layout = hs_coupling::layout(&n, grid)?;
     warnings.extend(layout.warnings.iter().cloned());
     if layout.connections.is_empty() && layout.outfalls.is_empty() {

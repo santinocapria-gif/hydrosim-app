@@ -12,10 +12,10 @@ use crate::vector_ui::{push_segment, selected_refs};
 use crate::worker::{self, Worker, WorkerMessage};
 use eframe::egui::{self, Color32, ColorImage, RichText, Stroke, TextureHandle, TextureOptions};
 use hs_gis::Raster;
-use hs_mesh::Side;
+use hs_mesh::{Grid, Side};
 use hs_model::Project;
 use hs_model::surface::{
-    BoundaryCondition, BoundaryLine, Equations, FeatureRef, MaterialZone, RatingCurve,
+    BoundaryCondition, BoundaryLine, Coarsening, Equations, FeatureRef, MaterialZone, RatingCurve,
     SurfaceModel, TimeSeries,
 };
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
@@ -572,6 +572,7 @@ fn models(app: &mut AppState, ui: &mut egui::Ui) {
                 network: None,
                 network_step_s: None,
                 equations: Equations::Full,
+                coarsening: None,
             });
             *sel = n;
             changed = true;
@@ -624,6 +625,49 @@ pub(crate) fn combo<T: PartialEq + Copy>(
         });
 }
 
+/// Dónde se pueden usar celdas más grandes que la elegida.
+fn coarsening(ui: &mut egui::Ui, p: &Project, m: &mut SurfaceModel) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let mut levels = m.coarsening.map_or(0, |c| c.levels);
+            let before = levels;
+            let mut items = vec![(0, "no".to_string())];
+            items.extend((1..=Coarsening::MAX_LEVELS).map(|l| {
+                let size = m.cell_size * f64::from(1u32 << l);
+                (l, format!("hasta {} veces ({size} m)", 1 << l))
+            }));
+            combo(ui, ("coarsening", m.id), &mut levels, &items);
+            if levels != before {
+                m.coarsening = (levels > 0).then(|| Coarsening {
+                    levels,
+                    ..m.coarsening.unwrap_or_default()
+                });
+            }
+            if let Some(c) = &mut m.coarsening {
+                ui.label("donde el terreno no tiene desniveles bruscos de más de");
+                ui.add(
+                    egui::DragValue::new(&mut c.relief_m)
+                        .range(0.0..=10.0)
+                        .speed(0.01)
+                        .suffix(" m"),
+                );
+            }
+        });
+        if m.coarsening.is_some() {
+            let zones: usize = p
+                .vectors
+                .iter()
+                .map(|v| polygons(v, FeatureClass::Detail))
+                .sum();
+            ui.label(muted(format!(
+                "Siguen finos el contorno, los edificios, las bocas de la red, los cambios de \
+                 material y los polígonos de clase {} ({zones}). Se calcula en la CPU.",
+                FeatureClass::Detail.label()
+            )));
+        }
+    });
+}
+
 /// Devuelve si se pidió eliminar el modelo.
 fn editor(
     ui: &mut egui::Ui,
@@ -665,6 +709,10 @@ fn editor(
                     )));
                 }
             });
+            ui.end_row();
+
+            ui.label("Celdas más grandes");
+            coarsening(ui, p, m);
             ui.end_row();
 
             ui.label("Dominio");
@@ -1151,6 +1199,12 @@ fn actions(app: &mut AppState, ui: &mut egui::Ui) {
             thousands(r.active as f64),
             thousands(r.blocked as f64)
         ));
+        if v.data.grid.blocks.is_some() {
+            ui.label(muted(format!(
+                "Con todas del tamaño más chico serían {}.",
+                thousands(r.uniform as f64)
+            )));
+        }
         for (n, f) in v.data.boundary_names.iter().zip(&r.faces) {
             ui.label(format!(
                 "{n}: {f} caras ({:.1} m)",
@@ -1627,6 +1681,35 @@ pub(crate) fn scale(painter: &egui::Painter, view: egui::Rect, title: String, to
     }
 }
 
+/// Cuadrícula de una malla con bloques: las celdas si se distinguen; si no, el
+/// contorno de los bloques.
+fn paint_blocks(painter: &egui::Painter, xf: &MapXform, g: &Grid, line: Stroke) {
+    const APART: f64 = 7.0;
+    let view = xf.world_rect();
+    for first in (0..g.len()).step_by(hs_mesh::BLOCK) {
+        let size = g.size(first);
+        let [x, y] = g.center(first);
+        let (x0, y1) = (x - 0.5 * size, y + 0.5 * size);
+        let side = size * hs_mesh::SIDE as f64;
+        let hidden = x0 > view[2] || x0 + side < view[0] || y1 < view[1] || y1 - side > view[3];
+        if hidden || side / xf.scale < APART {
+            continue;
+        }
+        let parts = if size / xf.scale >= APART {
+            hs_mesh::SIDE
+        } else {
+            1
+        };
+        for k in 0..=parts {
+            let d = side * k as f64 / parts as f64;
+            let (a, b) = ([x0 + d, y1], [x0 + d, y1 - side]);
+            painter.line_segment([xf.to_screen(a), xf.to_screen(b)], line);
+            let (a, b) = ([x0, y1 - d], [x0 + side, y1 - d]);
+            painter.line_segment([xf.to_screen(a), xf.to_screen(b)], line);
+        }
+    }
+}
+
 /// Celdas activas teñidas, bordes en color y, de cerca, la cuadrícula.
 fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &mut Preview) {
     let g = &v.data.grid;
@@ -1635,8 +1718,8 @@ fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &m
         let (w, h) = (g.nx.div_ceil(step), g.ny.div_ceil(step));
         let px = (0..w * h)
             .map(|k| {
-                let c = (k / w * step) * g.nx + (k % w) * step;
-                if g.active[c] {
+                let c = g.cell_at((k % w * step) as i64, (k / w * step) as i64);
+                if c.is_some_and(|c| g.active[c]) {
                     Color32::TRANSPARENT
                 } else {
                     Color32::from_black_alpha(150)
@@ -1652,9 +1735,11 @@ fn paint_mesh(ctx: &egui::Context, painter: &egui::Painter, xf: &MapXform, v: &m
     let [x0, y1] = g.origin;
     let (x1, y0) = (x0 + g.nx as f64 * g.dx, y1 - g.ny as f64 * g.dx);
     image(painter, xf, tex, [x0, y0, x1, y1]);
-    if g.dx / xf.scale >= 7.0 {
+    let line = Stroke::new(1.0, Color32::from_black_alpha(90));
+    if g.blocks.is_some() {
+        paint_blocks(painter, xf, g, line);
+    } else if g.dx / xf.scale >= 7.0 {
         let b = xf.world_rect();
-        let line = Stroke::new(1.0, Color32::from_white_alpha(40));
         let range = |a: f64, b: f64, n: usize| {
             let k = |v: f64| (v / g.dx).clamp(0.0, n as f64);
             k(a).floor() as usize..=k(b).ceil() as usize

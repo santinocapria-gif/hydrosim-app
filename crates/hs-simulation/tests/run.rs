@@ -5,7 +5,7 @@ mod common;
 use common::project;
 use hs_gis::Crs;
 use hs_model::surface::*;
-use hs_model::vector::{FeatureClass, Geometry};
+use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_simulation::frames::{Frames, OUTSIDE, load_scene};
 use hs_simulation::results::{Field, Run, SUMMARY_FILE, list_runs, runs_dir};
 use hs_simulation::{Job, prepare, run};
@@ -245,4 +245,64 @@ fn discharge_enters_a_polygon_domain() {
         let approximate = s.warnings.iter().any(|w| w.contains("inercial"));
         assert_eq!(approximate, equations == Equations::LocalInertial);
     }
+}
+
+/// Las celdas grandes no cambian el agua que hay ni el tamaño de los mapas, y
+/// las zonas de detalle quedan finas.
+#[test]
+fn larger_cells_where_detail_is_not_needed() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut p, id) = project(d.path());
+    p.surface_models[0].cell_size = 0.5;
+    p.surface_models[0].duration_s = 300.0;
+    let go = |p: &hs_model::Project, name: &str| {
+        let job = Job::new(d.path().into(), p, id).unwrap();
+        let out = runs_dir(d.path()).join(name);
+        let s = run(&job, &out, |_, _| {}, |_| {}).unwrap();
+        (s, Run::open(&out).unwrap())
+    };
+    let (fine, a) = go(&p, "fina");
+    p.surface_models[0].coarsening = Some(Coarsening {
+        levels: 3,
+        relief_m: 0.01,
+    });
+    let (mixed, b) = go(&p, "mixta");
+    assert!(mixed.active_cells < fine.active_cells);
+    assert_eq!(mixed.uniform_cells, Some(fine.active_cells));
+    assert_eq!((fine.domain_m2(), mixed.domain_m2()), (3100.0, 3100.0));
+    assert!((mixed.balance.rain - fine.balance.rain).abs() < 1e-9);
+    assert!(mixed.balance.relative_error.abs() < 1e-11);
+    let ratio = mixed.balance.outflow / fine.balance.outflow;
+    assert!((ratio - 1.0).abs() < 0.005, "{ratio}");
+    let (x, y) = (
+        a.load(Field::MaxDepth).unwrap(),
+        b.load(Field::MaxDepth).unwrap(),
+    );
+    assert_eq!((x.width, x.height), (y.width, y.height));
+    let mut worst = 0.0f32;
+    for (x, y) in x.data.iter().zip(&y.data) {
+        assert_eq!(x.is_nan(), y.is_nan());
+        worst = worst.max((x - y).abs());
+    }
+    assert!(worst < 0.005, "{worst} m");
+
+    // Una zona de detalle en una capa que el modelo no usa para otra cosa.
+    let mut v = VectorLayer::new(
+        "Detalle",
+        p.vectors[0].crs_label.clone(),
+        p.vectors[0].crs_wkt.clone(),
+    );
+    v.push(
+        FeatureClass::Detail,
+        String::new(),
+        common::rect(50.0, 12.0, 74.0, 34.0),
+        false,
+    );
+    p.vectors.push(v);
+    let (detailed, _) = go(&p, "detalle");
+    assert!(detailed.active_cells > mixed.active_cells);
+    assert_eq!(detailed.uniform_cells, mixed.uniform_cells);
+
+    p.surface_models[0].equations = Equations::LocalInertial;
+    assert!(p.surface_models[0].validate().is_err());
 }

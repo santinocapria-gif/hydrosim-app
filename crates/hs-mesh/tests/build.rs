@@ -1,5 +1,5 @@
 use hs_gis::{Crs, GeoTransform, Raster};
-use hs_mesh::{MeshInput, Side, build};
+use hs_mesh::{Coarsen, MeshInput, Side, build};
 use hs_model::vector::Geometry;
 
 /// 20 × 10 píxeles de 1 m, cota = x + 100·y relativa a la esquina sudoeste.
@@ -156,4 +156,31 @@ fn finds_the_nearest_free_cell() {
     assert_eq!(g.center(n), [7.0, 3.0]);
     assert_eq!(g.cell_near([500.0, 3.0], 3.0), None);
     assert_eq!(g.cell_near([f64::NAN, 3.0], 3.0), None);
+}
+
+#[test]
+fn detail_zones_and_network_points_stay_fine() {
+    let geo = GeoTransform::north_up(5_000_000.0, 6_000_256.0, 1.0);
+    let crs = Some(Crs::from_epsg(5347).unwrap());
+    let d = Raster::new(256, 256, geo, crs, vec![10.0; 256 * 256]).unwrap();
+    // Más chica que una celda y sin ningún centro adentro.
+    let tiny = rect(100.1, 100.1, 100.3, 100.3);
+    let mut m = input(&d, 1.0);
+    m.coarsen = Some(Coarsen {
+        levels: 2,
+        relief: 0.0,
+        detail: vec![&tiny],
+        points: vec![[5_000_150.5, 6_000_150.5]],
+    });
+    let (g, r) = build(&m).unwrap();
+    assert_eq!(r.uniform, 256 * 256);
+    assert!(r.active * 2 < r.uniform, "{}", r.active);
+    let size = |x: f64, y: f64| {
+        let p = [5_000_000.0 + x, 6_000_000.0 + y];
+        g.size(g.cell_near(p, 0.0).unwrap())
+    };
+    assert_eq!((size(100.2, 100.2), size(150.5, 150.5)), (1.0, 1.0));
+    assert_eq!(size(200.0, 60.0), 4.0);
+    m.coarsen.as_mut().unwrap().levels = 4;
+    assert!(build(&m).is_err());
 }

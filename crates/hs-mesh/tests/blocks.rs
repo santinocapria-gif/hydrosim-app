@@ -1,4 +1,4 @@
-use hs_mesh::{BLOCK, Grid, Side};
+use hs_mesh::{BLOCK, Grid, SIDE, Side};
 
 const NX: usize = 600;
 
@@ -122,7 +122,10 @@ fn a_raster_position_and_its_cell_agree() {
     let r = g.raster(|c| c as f32);
     assert_eq!(r.len(), NX * 400);
     for (k, v) in r.iter().enumerate() {
-        let c = g.cell_at((k % NX) as i64, (k / NX) as i64).unwrap();
+        let Some(c) = g.cell_at((k % NX) as i64, (k / NX) as i64) else {
+            assert!(v.is_nan() && !f.active[k]);
+            continue;
+        };
         assert!(if g.active[c] {
             *v == c as f32
         } else {
@@ -142,7 +145,7 @@ fn empty_blocks_are_not_stored() {
         f.active[c] = c % 160 < 40;
     }
     let g = f.coarsen(0, 0.0, &vec![false; f.len()]);
-    assert_eq!(g.len(), 5 * 20 * BLOCK);
+    assert_eq!(g.len(), (40 / SIDE) * (160 / SIDE) * BLOCK);
     assert_eq!(g.cell_at(100, 100), None);
     covered(&f, &g);
 }

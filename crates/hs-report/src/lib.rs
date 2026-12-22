@@ -150,7 +150,7 @@ impl Report<'_> {
 
     fn main_results(&self, inundated: f64) -> Vec<Value> {
         let s = &self.run.summary;
-        let domain = s.active_cells as f64 * s.cell_size.powi(2);
+        let domain = s.domain_m2();
         let b = &s.balance;
         let entered = b.rain + b.inflow + b.from_network;
         let mut out = vec![
@@ -212,15 +212,32 @@ impl Report<'_> {
                 out.push(row("Ediciones del terreno", ops.join("; ")));
             }
         }
+        let from = if s.uniform_cells.is_some() {
+            "desde "
+        } else {
+            ""
+        };
         out.push(row(
             "Malla",
             format!(
-                "{} celdas de {} m ({} bloqueadas por edificios)",
+                "{} celdas de {from}{} m ({} bloqueadas por edificios)",
                 num(s.active_cells as f64, 0),
                 num(s.cell_size, 2),
                 num(s.blocked_cells as f64, 0)
             ),
         ));
+        if let (Some(c), Some(n)) = (&m.coarsening, s.uniform_cells) {
+            out.push(row(
+                "Celdas más grandes",
+                format!(
+                    "Hasta {} veces, donde el terreno se aparta menos de {} m de un plano. \
+                     Con todas finas serían {} celdas",
+                    c.factor(),
+                    num(c.relief_m, 2),
+                    num(n as f64, 0)
+                ),
+            ));
+        }
         out.push(row("Ecuaciones", s.equations.label()));
         let device = s.device.as_deref().unwrap_or("CPU");
         out.push(row("Calculado en", device));
@@ -305,7 +322,7 @@ impl Report<'_> {
     fn save(&mut self, file: &str, title: String, note: &str, m: Map) -> Value {
         self.files.push((file.into(), m.svg.into_bytes()));
         let s = &self.run.summary;
-        let domain = s.active_cells as f64 * s.cell_size.powi(2);
+        let domain = s.domain_m2();
         let classes: Vec<Value> = m
             .classes
             .iter()
@@ -684,6 +701,13 @@ impl Report<'_> {
                 .into(),
             "Sin obstrucciones por vehículos, basura ni arrastre de sedimentos.".into(),
         ];
+        if let Some(c) = &m.coarsening {
+            out.push(format!(
+                "Fuera de las zonas finas hay celdas de hasta {} m: ahí el agua se ve menos \
+                 definida, aunque los mapas estén dibujados con la celda más chica.",
+                num(s.cell_size * f64::from(c.factor()), 2)
+            ));
+        }
         if s.equations == hs_model::surface::Equations::LocalInertial {
             out.push(
                 "Se usaron las ecuaciones de inercia local: aproximan el flujo lento y no son \

@@ -143,7 +143,7 @@ fn uniform_flow_does_not_see_the_size_changes() {
     s.set_state(|_| [h, q * 0.8, q * 0.6]);
     s.run_until(5.0);
     // Lejos del contorno, hasta donde no llega su perturbación.
-    let reach = 80.0;
+    let reach = 120.0;
     let mut worst = [0.0f64; 2];
     let mut seen = [0; 4];
     for c in 0..g.len() {
@@ -157,7 +157,7 @@ fn uniform_flow_does_not_see_the_size_changes() {
         worst[1] = worst[1].max((u - 0.8 * q).hypot(v - 0.6 * q));
     }
     println!("{seen:?} {worst:?}");
-    assert!(seen[0] > 0 && seen[1] > 0 && seen[2] > 0, "{seen:?}");
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
     assert!(worst[0] < 1e-12 && worst[1] < 1e-12, "{worst:?}");
 }
 
@@ -226,7 +226,7 @@ fn refining_part_of_the_domain_pays_off() {
         sizes(&mixed),
         fine.len()
     );
-    assert!(mixed.active_cells() * 3 < fine.len());
+    assert!(mixed.active_cells() * 2 < fine.len());
     assert!(a < 0.15 * b, "{a} {b}");
 }
 

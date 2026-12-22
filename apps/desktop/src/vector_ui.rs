@@ -35,6 +35,7 @@ pub(crate) fn class_color(c: FeatureClass) -> Color32 {
         FeatureClass::Breakline => Color32::from_rgb(240, 200, 60),
         FeatureClass::Boundary => Color32::from_rgb(120, 220, 120),
         FeatureClass::Section => Color32::from_rgb(255, 120, 170),
+        FeatureClass::Detail => Color32::from_rgb(90, 210, 220),
         FeatureClass::Unclassified => Color32::from_rgb(185, 150, 210),
     }
 }

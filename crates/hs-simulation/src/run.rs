@@ -193,6 +193,7 @@ pub fn run(
         wall_s: clock.elapsed().as_secs_f64(),
         cell_size: m.cell_size,
         active_cells: p.report.active,
+        uniform_cells: m.coarsening.map(|_| p.report.uniform),
         blocked_cells: p.report.blocked,
         duration_s: m.duration_s,
         equations: m.equations,

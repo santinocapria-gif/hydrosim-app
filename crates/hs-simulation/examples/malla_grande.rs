@@ -87,6 +87,7 @@ fn main() {
         network: None,
         network_step_s: None,
         equations: Default::default(),
+        coarsening: None,
     });
     p.terrains.push(terrain);
     let mut job = Job::new(dir.clone(), &p, id).expect("modelo válido");

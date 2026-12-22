@@ -7,7 +7,8 @@
 
 use crate::flux::{self, Flux, State};
 use crate::solver::{
-    Cell, Faces, G, Level, Region, Solver, Span, advance_cell, between, muscl, wetness,
+    Cell, Faces, G, Level, Region, Solver, Span, advance_cell, between, muscl, rows_per_task,
+    wetness,
 };
 use hs_mesh::{BLOCK, Grid, SIDE, Side};
 use rayon::prelude::*;
@@ -206,8 +207,8 @@ fn side(f: &[Flux], [p, q]: [u32; 2]) -> Flux {
 const CHUNK: usize = 1024;
 
 impl Region {
-    /// El agua avanza a lo sumo dos celdas por paso: alcanza con los bloques
-    /// que tocan a los mojados.
+    /// El agua avanza a lo sumo dos celdas por paso, menos que un bloque:
+    /// alcanza con los que tocan a los mojados.
     pub fn update_blocks(&mut self, l: &Links) {
         for b in 0..self.wet.len() {
             let on = |k: usize| self.wet[k] != Span::EMPTY;
@@ -233,7 +234,7 @@ impl Solver {
             .zip(self.ry.par_chunks_mut(BLOCK))
             .zip(&self.region.cells)
             .enumerate()
-            .with_min_len(16)
+            .with_min_len(rows_per_task(BLOCK))
             .for_each(|(b, ((rx, ry), s))| {
                 for k in s.cells() {
                     let c = b * BLOCK + k;
@@ -305,7 +306,7 @@ impl Solver {
             .par_chunks_mut(BLOCK)
             .zip(&self.region.cells)
             .enumerate()
-            .with_min_len(16)
+            .with_min_len(rows_per_task(BLOCK))
             .map(|(b, (row, s))| {
                 let k = dt / (g.dx * g.row_size(b));
                 let mut n = 0;
@@ -371,7 +372,7 @@ impl Solver {
             .par_chunks_mut(BLOCK)
             .zip(&self.region.cells)
             .enumerate()
-            .with_min_len(16)
+            .with_min_len(rows_per_task(BLOCK))
             .map(|(b, (row, s))| {
                 let size = g.row_size(b);
                 let k = dt / (g.dx * size);
