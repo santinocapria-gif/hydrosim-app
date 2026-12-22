@@ -24,17 +24,20 @@ pub enum FeatureClass {
     Breakline,
     /// Borde del dominio de cálculo.
     Boundary,
+    /// Línea donde se piden perfil y caudal de los resultados.
+    Section,
     /// Sin clasificar: se conserva pero no interviene en el cálculo.
     Unclassified,
 }
 
 impl FeatureClass {
-    pub const ALL: [FeatureClass; 6] = [
+    pub const ALL: [FeatureClass; 7] = [
         FeatureClass::Building,
         FeatureClass::Street,
         FeatureClass::Channel,
         FeatureClass::Breakline,
         FeatureClass::Boundary,
+        FeatureClass::Section,
         FeatureClass::Unclassified,
     ];
 
@@ -45,6 +48,7 @@ impl FeatureClass {
             FeatureClass::Channel => "Cauce/canal",
             FeatureClass::Breakline => "Línea de quiebre",
             FeatureClass::Boundary => "Borde del dominio",
+            FeatureClass::Section => "Sección de resultados",
             FeatureClass::Unclassified => "Sin clasificar",
         }
     }

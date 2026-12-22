@@ -115,7 +115,8 @@ pub struct RunScene {
     pub network: Option<Network>,
 }
 
-pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
+/// El trabajo que generó una corrida.
+pub fn load_job(dir: &Path) -> HsResult<Job> {
     let text = std::fs::read_to_string(dir.join(JOB_FILE))?;
     let mut job: Job = serde_json::from_str(&text)
         .map_err(|e| HsError::CorruptProject(format!("{JOB_FILE}: {e}")))?;
@@ -123,6 +124,11 @@ pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
     if let Some(root) = dir.ancestors().nth(3) {
         job.root = root.to_path_buf();
     }
+    Ok(job)
+}
+
+pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
+    let job = load_job(dir)?;
     let file = dir.join(Field::Bed.file());
     let bed = if file.exists() {
         read_raster(&file)?.0

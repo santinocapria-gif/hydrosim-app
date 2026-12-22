@@ -673,7 +673,7 @@ fn build_texture_2d(ctx: &egui::Context, r: &Raster) -> TextureHandle {
                 [at(i - 1, j), z, at(i + 1, j)],
                 [at(i - 1, j + 1), at(i, j + 1), at(i + 1, j + 1)],
             ];
-            let shade = hs_render::colormap::hillshade(k, cell, 1.0);
+            let shade = hs_gis::hillshade(k, cell, 1.0);
             let base = hs_render::colormap::sample(
                 &hs_render::colormap::HYPSOMETRIC,
                 ((z as f64 - s.min) / range) as f32,
@@ -845,6 +845,7 @@ pub(crate) fn view2d(app: &mut AppState, ui: &mut egui::Ui) {
     crate::network_ui::paint(app, &painter, &xf, resp.hover_pos());
     crate::network_ui::paint_legend(app, &painter, rect);
     crate::surface_ui::paint_legend(app, &painter, rect);
+    crate::post_ui::paint_labels(app, &painter, &xf);
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {

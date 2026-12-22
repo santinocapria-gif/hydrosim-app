@@ -13,7 +13,7 @@ pub mod protocol;
 pub mod results;
 mod run;
 
-pub use frames::{Frames, RunScene, Snapshot, load_scene};
+pub use frames::{Frames, RunScene, Snapshot, load_job, load_scene};
 /// Lectura y escritura de redes en el formato de SWMM.
 pub use hs_network::inp;
 pub use prepare::{Job, Prepared, PreparedNetwork, prepare};

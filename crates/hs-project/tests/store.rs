@@ -386,3 +386,25 @@ fn rejects_inconsistent_surface_models() {
         .contains("contorno")
     );
 }
+
+/// La línea de comandos no puede llevarse puesta una sesión ajena.
+#[test]
+fn reading_leaves_the_open_session_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Project::new("P");
+    let s = ProjectStore::create(&pkg(&d), &p).unwrap();
+    let saved = p.clone();
+    p.scenarios.push(Scenario::new("Sin guardar"));
+    s.autosave(&p).unwrap();
+
+    assert_eq!(ProjectStore::read(&pkg(&d)).unwrap(), saved);
+    assert!(ProjectStore::open_exclusive(&pkg(&d)).is_err());
+    assert_eq!(s.load_recovery().unwrap(), p);
+    s.close().unwrap();
+    ProjectStore::open_exclusive(&pkg(&d))
+        .unwrap()
+        .store
+        .close()
+        .unwrap();
+    assert!(ProjectStore::read(d.path()).is_err());
+}

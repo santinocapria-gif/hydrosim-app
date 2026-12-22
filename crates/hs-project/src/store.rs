@@ -111,6 +111,50 @@ impl ProjectStore {
         })
     }
 
+    /// Lee el proyecto guardado sin abrir una sesión: no toca el lock ni el
+    /// autoguardado, así que sirve aunque esté abierto en otra parte.
+    pub fn read(root: &Path) -> HsResult<Project> {
+        let path = root.join(DB_FILE);
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut conn = Connection::open_with_flags(&path, flags).map_err(db)?;
+        integrity_check(&conn)?;
+        let project = if schema::current_version(&conn)? < crate::SCHEMA_VERSION {
+            // Se migra una copia; el archivo queda como estaba.
+            let copy = std::env::temp_dir().join(format!("hydrosim-{}.sqlite", Uuid::new_v4()));
+            vacuum_into(&conn, &copy)?;
+            let read = || {
+                let mut c = open_conn(&copy, false)?;
+                c.pragma_update(None, "journal_mode", "DELETE")
+                    .map_err(db)?;
+                schema::migrate(&mut c)?;
+                read_project(&c)
+            };
+            let r = read();
+            let _ = std::fs::remove_file(&copy);
+            r?
+        } else {
+            // Al día: sólo rechaza las de una versión futura.
+            schema::migrate(&mut conn)?;
+            read_project(&conn)?
+        };
+        project.validate()?;
+        Ok(project)
+    }
+
+    /// Abre un proyecto para modificarlo desde fuera de la aplicación. Falla si
+    /// está abierto o si quedó un autoguardado: cerrarlo lo borraría.
+    pub fn open_exclusive(root: &Path) -> HsResult<OpenOutcome> {
+        let recovery = root.join(RECOVERY_DIR).join(AUTOSAVE_FILE);
+        if root.join(LOCK_FILE).exists() || recovery.is_file() {
+            return Err(HsError::InvalidInput(
+                "el proyecto está abierto en otra sesión, o la última no se cerró bien; \
+                 abrilo y cerralo en la aplicación antes de modificarlo"
+                    .into(),
+            ));
+        }
+        Self::open(root)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
