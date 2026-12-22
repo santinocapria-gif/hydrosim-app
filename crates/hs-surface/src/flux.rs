@@ -95,6 +95,8 @@ pub(crate) fn normal_depth(s: State, slope: f64, manning: f64) -> EdgeFlux {
 }
 
 /// Nivel impuesto; la velocidad exterior conserva el invariante de Riemann.
+/// El agua que entra lo hace perpendicular al borde: copiarle la velocidad
+/// tangencial interior crea cantidad de movimiento.
 pub(crate) fn stage(s: State, level: f64) -> EdgeFlux {
     let h = (level - s.z).max(0.0);
     let u = if h > 0.0 && s.h > 0.0 {
@@ -102,7 +104,7 @@ pub(crate) fn stage(s: State, level: f64) -> EdgeFlux {
     } else {
         s.u
     };
-    hllc(s.h, s.u, s.v, h, u, s.v)
+    hllc(s.h, s.u, s.v, h, u, 0.0)
 }
 
 /// Caudal específico entrante `q` (m²/s).

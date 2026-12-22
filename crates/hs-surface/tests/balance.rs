@@ -176,6 +176,32 @@ fn stage_boundary_fills_to_level() {
     assert!(s.ledger().relative_error(s.storage()).abs() < 1e-11);
 }
 
+/// El agua que entra por un nivel impuesto no trae velocidad a lo largo del
+/// borde. Si copiara la del interior, una celda de esquina, que recibe por una
+/// cara y entrega por la otra, se aceleraría sin límite.
+#[test]
+fn stage_inflow_at_a_corner_does_not_feed_momentum() {
+    let mut g = Grid::rectangular(20, 10, 10.0, 0.03, |x, _| -0.002 * x);
+    g.set_side(Side::West, 0);
+    let corner = g.nx * (g.ny - 1);
+    g.faces.push(hs_mesh::BoundaryFace {
+        cell: corner as u32,
+        side: Side::South,
+        boundary: 0,
+    });
+    let level = TimeSeries::new(vec![(0.0, 0.0), (3000.0, 0.6)]).unwrap();
+    let mut s = solver(&g, vec![Boundary::Stage(level)], Order::Second);
+    // Con toda la carga convertida en velocidad no se pasa de √(2gΔH).
+    let limit = (2.0 * 9.81 * (0.6 + 0.4_f64)).sqrt();
+    while s.time() < 6000.0 && s.diagnostics().steps < 20_000 {
+        s.step(6000.0 - s.time());
+        let v = s.speed(corner);
+        assert!(v < limit, "t={} v={v}", s.time());
+    }
+    assert!(s.time() >= 6000.0, "se estancó en t={}", s.time());
+    assert!(s.ledger().relative_error(s.storage()).abs() < 1e-11);
+}
+
 /// Quitar no deja tirantes negativos, y todo lo movido queda en el libro.
 #[test]
 fn point_exchange_is_bounded_and_recorded() {
