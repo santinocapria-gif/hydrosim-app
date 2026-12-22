@@ -24,6 +24,9 @@ const JOINT_LIMITS: [f64; 2] = [0.005, 0.02];
 pub struct Progress {
     pub time_s: f64,
     pub duration_s: f64,
+    /// Instantes ya guardados y legibles.
+    #[serde(default)]
+    pub saved: usize,
     pub dt_s: f64,
     pub storage_m3: f64,
     pub relative_error: f64,
@@ -83,13 +86,14 @@ pub fn run(
         .as_ref()
         .map(|n| NetworkSeries::create(out, n))
         .transpose()?;
-    started(p.report.active, &p.warnings);
-
     let maps = Maps {
         out,
         grid: &p.grid,
         crs: p.crs.clone(),
     };
+    maps.write(Field::Bed, |c| p.grid.z[c])?;
+    started(p.report.active, &p.warnings);
+
     let mut series = std::io::BufWriter::new(std::fs::File::create(out.join(SERIES_FILE))?);
     write!(
         series,
@@ -103,6 +107,7 @@ pub fn run(
     let rows = (m.output_every_s / SERIES_EVERY).ceil().max(1.0) as usize;
     let mut times = vec![0.0];
     maps.frame(0, e.surface())?;
+    progress(e.progress().within(m.duration_s, 1));
     let mut net = vec![0.0; p.boundaries.len()];
     let mut last = 0.0;
     while e.surface().time() < m.duration_s {
@@ -118,7 +123,7 @@ pub fn run(
             e.run_until(t, |x| {
                 if notice.elapsed().as_millis() >= 500 {
                     notice = std::time::Instant::now();
-                    progress(x.with_duration(m.duration_s));
+                    progress(x.within(m.duration_s, k));
                 }
             })?;
             if let (Engine::Coupled(c), Some(w)) = (&e, &mut network_series) {
@@ -150,12 +155,12 @@ pub fn run(
             }
         }
         maps.frame(k, e.surface())?;
+        series.flush()?;
+        if let Some(w) = &mut network_series {
+            w.flush()?;
+        }
         times.push(e.surface().time());
-        progress(e.progress().with_duration(m.duration_s));
-    }
-    series.flush()?;
-    if let Some(w) = network_series {
-        w.finish()?;
+        progress(e.progress().within(m.duration_s, times.len()));
     }
     let (s, network) = match (e, &p.network) {
         (Engine::Coupled(c), Some(n)) => {
@@ -262,6 +267,7 @@ impl Progress {
         Self {
             time_s: s.time(),
             duration_s: 0.0,
+            saved: 0,
             dt_s: s.diagnostics().dt,
             storage_m3,
             relative_error: s.ledger().relative_error(storage_m3),
@@ -277,8 +283,12 @@ impl Progress {
         }
     }
 
-    fn with_duration(self, duration_s: f64) -> Self {
-        Self { duration_s, ..self }
+    fn within(self, duration_s: f64, saved: usize) -> Self {
+        Self {
+            duration_s,
+            saved,
+            ..self
+        }
     }
 }
 
@@ -359,7 +369,7 @@ impl NetworkSeries {
         Ok(())
     }
 
-    fn finish(mut self) -> HsResult<()> {
+    fn flush(&mut self) -> HsResult<()> {
         for w in [&mut self.levels, &mut self.flows, &mut self.exchange] {
             w.flush()?;
         }

@@ -127,7 +127,7 @@ pub fn prepare_on(job: &Job, dem: &Raster) -> HsResult<Prepared> {
     let layers = p
         .vectors
         .iter()
-        .map(|l| to_crs(l, crs, &mut warnings))
+        .map(|l| layer_to_crs(l, crs, &mut warnings))
         .collect::<HsResult<Vec<_>>>()?;
     let layer = |id: Uuid| {
         layers
@@ -311,34 +311,9 @@ fn network_on(
     crs: &Crs,
     warnings: &mut Vec<String>,
 ) -> HsResult<PreparedNetwork> {
-    let mut n = n.clone();
     n.validate_to_run()
         .map_err(|e| HsError::InvalidInput(format!("red '{}': {e}", n.name)))?;
-    let from = Crs::from_user_input(&n.crs_wkt)
-        .map_err(|e| HsError::InvalidInput(format!("red '{}': CRS ilegible ({e})", n.name)))?;
-    if !from.same_as(crs)? {
-        let points = |n: &mut Network, f: &mut dyn FnMut(&mut [f64; 2])| {
-            n.nodes.iter_mut().for_each(|k| f(&mut k.position));
-            n.inlets.iter_mut().for_each(|i| f(&mut i.position));
-        };
-        let (mut xs, mut ys) = (Vec::new(), Vec::new());
-        points(&mut n, &mut |p| {
-            xs.push(p[0]);
-            ys.push(p[1]);
-        });
-        transform(&from, crs, &mut xs, &mut ys)?;
-        let mut moved = xs.into_iter().zip(ys);
-        points(&mut n, &mut |p| {
-            let (x, y) = moved.next().expect("mismos puntos");
-            *p = [x, y];
-        });
-        warnings.push(format!(
-            "La red '{}' se transformó de {} a {}; las cotas no cambian.",
-            n.name,
-            from.label(),
-            crs.label()
-        ));
-    }
+    let n = network_to_crs(n, crs, warnings)?;
     let layout = hs_coupling::layout(&n, grid)?;
     warnings.extend(layout.warnings.iter().cloned());
     if layout.connections.is_empty() && layout.outfalls.is_empty() {
@@ -362,7 +337,11 @@ fn network_on(
 }
 
 /// Capa en el CRS del terreno, transformando los vértices si hace falta.
-fn to_crs(l: &VectorLayer, target: &Crs, warnings: &mut Vec<String>) -> HsResult<VectorLayer> {
+pub fn layer_to_crs(
+    l: &VectorLayer,
+    target: &Crs,
+    warnings: &mut Vec<String>,
+) -> HsResult<VectorLayer> {
     let mut l = l.clone();
     let from = Crs::from_user_input(&l.crs_wkt)
         .map_err(|e| HsError::InvalidInput(format!("capa '{}': CRS ilegible ({e})", l.name)))?;
@@ -393,4 +372,35 @@ fn to_crs(l: &VectorLayer, target: &Crs, warnings: &mut Vec<String>) -> HsResult
         }
     }
     Ok(l)
+}
+
+/// Red en el CRS del terreno; las cotas no cambian.
+pub fn network_to_crs(n: &Network, target: &Crs, warnings: &mut Vec<String>) -> HsResult<Network> {
+    let mut n = n.clone();
+    let from = Crs::from_user_input(&n.crs_wkt)
+        .map_err(|e| HsError::InvalidInput(format!("red '{}': CRS ilegible ({e})", n.name)))?;
+    if !from.same_as(target)? {
+        let points = |n: &mut Network, f: &mut dyn FnMut(&mut [f64; 2])| {
+            n.nodes.iter_mut().for_each(|k| f(&mut k.position));
+            n.inlets.iter_mut().for_each(|i| f(&mut i.position));
+        };
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        points(&mut n, &mut |p| {
+            xs.push(p[0]);
+            ys.push(p[1]);
+        });
+        transform(&from, target, &mut xs, &mut ys)?;
+        let mut moved = xs.into_iter().zip(ys);
+        points(&mut n, &mut |p| {
+            let (x, y) = moved.next().expect("mismos puntos");
+            *p = [x, y];
+        });
+        warnings.push(format!(
+            "La red '{}' se transformó de {} a {}; las cotas no cambian.",
+            n.name,
+            from.label(),
+            target.label()
+        ));
+    }
+    Ok(n)
 }

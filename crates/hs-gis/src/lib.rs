@@ -9,7 +9,9 @@ pub mod raster;
 pub mod reproject;
 
 pub use crs::{ARGENTINA_CRS, Crs, CrsKind};
-pub use raster::{GeoTransform, Raster, RasterWarning, probe_raster, read_raster, write_geotiff};
+pub use raster::{
+    GeoTransform, Raster, RasterWarning, probe_raster, read_raster, read_value, write_geotiff,
+};
 pub use reproject::reproject;
 
 use std::sync::OnceLock;

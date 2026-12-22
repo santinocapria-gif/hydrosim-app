@@ -28,6 +28,8 @@ pub enum Field {
     MaxDepthSpeed,
     /// Primer instante con agua en movimiento (s).
     Arrival,
+    /// Cota de fondo de la malla (m).
+    Bed,
 }
 
 impl Field {
@@ -40,6 +42,7 @@ impl Field {
             Self::MaxSpeed => "max_velocidad.tif".into(),
             Self::MaxDepthSpeed => "max_hv.tif".into(),
             Self::Arrival => "llegada.tif".into(),
+            Self::Bed => "fondo.tif".into(),
         }
     }
 }
@@ -186,24 +189,32 @@ impl Run {
     /// Lee una de las tablas `.csv` de la corrida. La primera columna es el
     /// tiempo (s).
     pub fn table(&self, file: &str) -> HsResult<Table> {
-        let text = std::fs::read_to_string(self.dir.join(file))?;
-        let mut lines = text.lines();
-        let head: Vec<String> = lines
-            .next()
-            .unwrap_or("")
-            .split(';')
-            .map(str::to_string)
-            .collect();
-        let mut cols = vec![Vec::new(); head.len()];
-        for l in lines {
-            for (c, v) in cols.iter_mut().zip(l.split(';')) {
-                c.push(v.parse().map_err(|_| {
-                    HsError::CorruptProject(format!("{file}: valor ilegible '{v}'"))
-                })?);
-            }
-        }
-        Ok((head, cols))
+        read_table(&self.dir, file)
     }
+}
+
+/// Tabla de una corrida terminada o en marcha.
+pub fn read_table(dir: &Path, file: &str) -> HsResult<Table> {
+    let text = std::fs::read_to_string(dir.join(file))?;
+    // Una última línea sin terminar se está escribiendo todavía.
+    let mut lines = text[..text.rfind('\n').map_or(0, |k| k + 1)].lines();
+    let head: Vec<String> = lines
+        .next()
+        .unwrap_or("")
+        .split(';')
+        .map(str::to_string)
+        .collect();
+    let mut cols = vec![Vec::new(); head.len()];
+    for l in lines {
+        for (c, v) in cols.iter_mut().zip(l.split(';')) {
+            c.push(
+                v.parse().map_err(|_| {
+                    HsError::CorruptProject(format!("{file}: valor ilegible '{v}'"))
+                })?,
+            );
+        }
+    }
+    Ok((head, cols))
 }
 
 /// Carpeta de corridas 2D del proyecto.
