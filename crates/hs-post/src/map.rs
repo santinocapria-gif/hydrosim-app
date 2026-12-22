@@ -33,7 +33,10 @@ impl Scale {
         // Los decimales que hagan falta, hasta tres.
         let n = |v: f64| {
             let d = (0..3)
-                .find(|d| (v * 10f64.powi(*d)).fract().abs() < 1e-9)
+                .find(|d| {
+                    let v = v * 10f64.powi(*d);
+                    (v - v.round()).abs() < 1e-9
+                })
                 .unwrap_or(3);
             num(v, d as usize)
         };
@@ -410,6 +413,7 @@ mod tests {
         let s = Scale::depth(0.05);
         assert_eq!(s.labels[0], "0,05 a 0,1 m");
         assert_eq!(s.labels[5], "más de 2 m");
+        assert_eq!(Scale::depth(0.029).labels[0], "0,029 a 0,1 m");
         assert_eq!((s.class(0.05), s.class(0.1), s.class(0.11)), (0, 0, 1));
         assert_eq!(s.class(9.0), 5);
         let d = Scale::difference();

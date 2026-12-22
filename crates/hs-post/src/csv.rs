@@ -33,12 +33,16 @@ fn show(c: &Cell) -> String {
             let s = s.trim_end_matches('0').trim_end_matches('.');
             s.replace('.', ",")
         }
-        Cell::Text(t) if t.contains([';', '"', '\n']) => {
-            format!("\"{}\"", t.replace('"', "\"\""))
+        Cell::Text(t) => {
+            // Una planilla tomaría como fórmula un nombre que empiece así.
+            let risky = t.starts_with(['=', '+', '@', '-']);
+            let t = format!("{}{t}", if risky { "'" } else { "" });
+            if t.contains([';', '"', '\n', '\r']) {
+                format!("\"{}\"", t.replace('"', "\"\""))
+            } else {
+                t
+            }
         }
-        // Una planilla tomaría como fórmula un nombre que empiece así.
-        Cell::Text(t) if t.starts_with(['=', '+', '@', '-']) => format!("'{t}"),
-        Cell::Text(t) => t.clone(),
     }
 }
 
@@ -186,5 +190,6 @@ mod tests {
         assert_eq!(show(&f64::NAN.into()), "");
         assert_eq!(show(&"a;b".into()), "\"a;b\"");
         assert_eq!(show(&"=1+1".into()), "'=1+1");
+        assert_eq!(show(&"=A1;2".into()), "\"'=A1;2\"");
     }
 }

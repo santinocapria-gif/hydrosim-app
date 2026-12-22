@@ -13,7 +13,8 @@ pub fn duration(s: f64) -> String {
     if s.is_nan() {
         return "—".into();
     }
-    if s < 60.0 {
+    // Lo que redondeado sigue siendo menos de un minuto.
+    if s < 59.95 {
         return format!("{} s", num(s, 1));
     }
     let m = (s / 60.0).round() as u64;
@@ -139,6 +140,7 @@ mod tests {
     #[test]
     fn quantities_read_naturally() {
         assert_eq!(duration(45.04), "45,0 s");
+        assert_eq!(duration(59.97), "1 min");
         assert_eq!(duration(5400.0), "1 h 30 min");
         assert_eq!(duration(7200.0), "2 h");
         // No "59 min 60 s" ni "0 h 60 min".

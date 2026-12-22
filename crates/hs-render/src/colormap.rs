@@ -1,4 +1,4 @@
-//! Escalas de color. Hipsométrica sobria (sin arcoíris), monótona en luminancia.
+//! Escalas de color: relieve en tonos sobrios, sin arcoíris, y agua en un solo tono.
 
 /// Paradas (t, [r,g,b]) lineales en sRGB 0..1.
 pub const HYPSOMETRIC: [(f32, [f32; 3]); 5] = [
