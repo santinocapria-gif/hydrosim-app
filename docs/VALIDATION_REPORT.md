@@ -1,0 +1,612 @@
+# Informe de validación
+
+Qué se comprobó de los motores de HYDROSIM, contra qué y con qué resultado. Las secciones de
+resultados las escribe el programa: no se editan a mano.
+
+```bash
+cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.md
+```
+
+## Resumen
+
+<!-- resumen -->
+| Caso | Contra qué | Resultado |
+|---|---|---|
+| [Lago en reposo](#reposo) | Solución exacta | Cumple |
+| [Rotura de presa sobre lecho seco (Ritter)](#ritter) | Solución exacta | Cumple |
+| [Rotura de presa sobre lecho mojado (Stoker)](#stoker) | Solución exacta | Cumple |
+| [Plano que rota en un cuenco (Thacker)](#thacker) | Solución exacta | Cumple |
+| [Canal con fricción (MacDonald)](#macdonald) | Solución exacta | Cumple |
+| [Flujo sobre una lomada, con y sin resalto](#lomada) | Solución exacta | Cumple |
+| [Resalto oblicuo contra una pared](#resalto-oblicuo) | Solución exacta | Cumple |
+| [Lámina delgada en una ladera](#lamina) | Solución exacta | Cumple |
+| [Cámara que rebalsa sobre una calle](#camara-calle) | Solución exacta | Cumple |
+| [Patio inundado que desagota por un conducto](#patio-conducto) | Solución exacta | Cumple |
+| [Rebalse y retorno por la misma cámara](#ida-vuelta) | Solución exacta | Cumple |
+| [Captación por una boca de cámara (Rubinato)](#rubinato) | Ensayo de laboratorio | Cumple |
+| [Ola sobre la costa de Monai](#monai) | Ensayo de laboratorio | Cumple |
+| [Inundación urbana de Merewether, 2007](#merewether) | Inundación medida | Cumple |
+| [EA 1 · Llenado de una zona desconectada](#ea1) | Otros motores | Cumple |
+| [EA 2 · Llenado de hondonadas](#ea2) | Otros motores | Cumple |
+| [EA 4 · Avance sobre una llanura](#ea4) | Otros motores | Cumple |
+| [EA 5 · Rotura de una presa en un valle](#ea5) | Otros motores | **No cumple** |
+| [Tamaño de celda en un valle real](#convergencia) | Estudio propio | Cumple |
+| [Qué datos y parámetros pesan más](#sensibilidad) | Estudio propio | Cumple |
+<!-- /resumen -->
+
+**Cómo leerlo.** Los tipos de comparación no valen lo mismo:
+
+- *Solución exacta*: prueba que las ecuaciones están bien resueltas en ese régimen.
+- *Laboratorio* y *crecida real*: prueban que las ecuaciones representan el fenómeno, con el error propio
+  de lo medido.
+- *Otros motores*: muestra que HYDROSIM da lo mismo que programas usados en la práctica. **No prueba
+  que todos tengan razón.**
+- *Estudio*: no hay un valor correcto; mide cuánto pesan la malla y los datos.
+
+Los límites se fijaron antes de correr cada caso. Las excepciones están dichas en el caso.
+
+**El caso que no cumple.** En el punto 6 de EA 5, HYDROSIM se aparta del grupo 13,2 cm y el motor más
+apartado, 13,1 cm. El nivel máximo y la llegada sí caen dentro del rango de los otros. En ese
+valle angosto el máximo varía hasta 8 cm entre celdas de 50, 25 y 12,5 m (ver el estudio de tamaño de
+celda): los 0,1 cm que faltan son mucho menos de lo que pesa la malla. El límite no se aflojó.
+
+## Qué puede y qué no puede cada motor
+
+### Superficie 2D
+
+| Situación | Estado | Respaldo |
+|---|---|---|
+| Agua quieta sobre terreno irregular | Validado | Lago en reposo, EA 1 |
+| Rotura de presa, frentes sobre seco y sobre mojado | Validado | Ritter, Stoker, Thacker |
+| Flujo permanente con fricción, sub y supercrítico | Validado | MacDonald, lomada |
+| Resalto hidráulico | Validado | Lomada, resalto oblicuo |
+| Lámina delgada en ladera | Validado | Lámina, onda cinemática (`hs-surface`) |
+| Inundación lenta de una llanura y llenado de bajos | Coincide con cuatro motores | EA 1, EA 2, EA 4 |
+| Crecida rápida en un valle | Coincide con cuatro motores en 6 de 7 puntos | EA 5 |
+| Trepada de una ola sobre una costa irregular | Contrastado con laboratorio | Monai |
+| Calle inundada entre casas | Contrastado con marcas de una crecida | Merewether |
+
+Límites:
+
+- **Paredes en diagonal.** La malla es cuadrada: un muro oblicuo queda escalonado. En el resalto oblicuo
+  el error pasa de 0,01 % a cerca de 1 %. Un edificio más angosto que dos celdas no está representado.
+- **El tamaño de celda pesa.** Ver el estudio de convergencia: hay que repetir la corrida con otra celda antes
+  de sacar conclusiones.
+- **Agua poco profunda.** Las ecuaciones suponen presión hidrostática y velocidad pareja en la vertical. No valen
+  al pie de una caída, contra una pared que recibe un chorro ni sobre un vertedero de cresta aguda.
+- **Curva nivel-caudal** como borde: no está. Se puede usar tirante normal o nivel conocido.
+
+### Infiltración y lluvia
+
+Horton, Green-Ampt, número de curva e infiltración constante dan lo mismo que SWMM 5.2.4 (diferencia
+≤ 0,02 %, `hs-hydrology`). Eso prueba las fórmulas, no los parámetros: los valores de cada suelo son del
+usuario.
+
+### Red de conductos
+
+Es SWMM 5.2.4 sin modificar. No se volvió a validar el motor; se comprobó que recibe la red dibujada y que da el
+error de continuidad que informa EPA en su ejemplo.
+
+- En carga, la pérdida por fricción sale hasta 5 % menor que Manning (ranura de Preissmann).
+- El llenado brusco de un conducto seco puede crear o perder hasta 1 % del volumen de ese tramo.
+
+### Intercambio entre calle y red
+
+| Situación | Estado | Respaldo |
+|---|---|---|
+| Cámara que desborda a la calle | Validado en su versión ideal | Cámara a calle |
+| Patio que drena a un conducto | Validado en su versión ideal | Patio a conducto |
+| El agua sale y vuelve a entrar | Validado en su versión ideal | Ida y vuelta |
+| Entrada por una boca de cámara | Contrastado con laboratorio: capta de más | Rubinato |
+
+Límites:
+
+- **La captación sale alta con láminas finas**: 16 % en promedio contra el laboratorio (de 13 a 22 %). La fórmula de
+  vertedero de HEC-22 supone un tirante mayor. En un proyecto conviene probar con obstrucción parcial.
+- La cresta de la boca se toma a la cota media de la celda: un cordón más chico que la celda no se ve.
+- El desborde de una cámara en carga con agua ya en la calle **no está contrastado con mediciones**.
+
+## Balance de volumen
+
+<!-- balance -->
+En las 50 corridas de la batería, el mayor error relativo de volumen de la superficie fue 2,2e-14.
+<!-- /balance -->
+
+Tolerancias que usa el programa, y por qué:
+
+| Balance | Aviso | Error | Respaldo |
+|---|---|---|---|
+| Superficie sola (f64) | — | 1e-8 | El esquema conserva por construcción. Lo medido queda varios órdenes por debajo: si se supera, hay un defecto |
+| SWMM solo | 1 % | 5 % | Práctica habitual; el ejemplo de EPA da menos de 1 % |
+| Superficie y red | 0,5 % | 2 % | Lo medido va de 0,001 a 0,3 % en la batería, 0,006 % en un evento completo y hasta 0,8 % en llenados bruscos, que quedan con aviso |
+
+## Lo que no está validado
+
+| Capacidad | Qué falta |
+|---|---|
+| Flujo con inercia sobre un obstáculo (EA 3) | Datos de entrada |
+| Rotura de presa contra un edificio (EA 6A y 6B) | Datos de entrada. Ritter, Stoker y el resalto oblicuo cubren los regímenes, no la forma |
+| Río con desborde a la llanura (EA 7) | Datos de entrada. HYDROSIM no tiene cauces 1D |
+| Lluvia y desborde en una ciudad (EA 8A y 8B) | Datos de entrada |
+| Cámara en carga con agua en la calle | Mediciones con licencia abierta en un formato utilizable |
+
+Los datos de EA son públicos, pero el sitio que los publica no es accesible desde el entorno donde se
+desarrolla. Para estas situaciones los resultados son **una aproximación sin contrastar**.
+
+<!-- detalle -->
+## Solución exacta
+
+<a id="reposo"></a>
+### Lago en reposo
+
+Agua quieta sobre un lecho irregular con una isla y obstáculos, a 500 m de cota. No debe moverse.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Velocidad espuria máxima | 7,0e-15 m/s | ≤ 1e-10 m/s | Cumple |
+
+<a id="ritter"></a>
+### Rotura de presa sobre lecho seco (Ritter)
+
+1 m de agua se libera sobre un canal seco y sin fricción. Ejercita el frente que avanza en seco.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error medio de tirante, 800 celdas | 0,65 mm | ≤ 2,00 mm | Cumple |
+| Orden de convergencia | 0,98 | ≥ 0,7 | Cumple |
+
+**Error medio de tirante**
+
+| Celdas | Error (mm) | Orden |
+|---|---|---|
+| 200 | 2,538 | — |
+| 400 | 1,283 | 0,98 |
+| 800 | 0,649 | 0,98 |
+
+<a id="stoker"></a>
+### Rotura de presa sobre lecho mojado (Stoker)
+
+Como el anterior, sobre 10 cm de agua: se forma un salto que viaja aguas abajo.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error medio de tirante, 800 celdas | 0,68 mm | ≤ 1,00 mm | Cumple |
+| Orden de convergencia | 1,07 | ≥ 0,7 | Cumple |
+
+**Error medio de tirante**
+
+| Celdas | Error (mm) | Orden |
+|---|---|---|
+| 200 | 2,777 | — |
+| 400 | 1,418 | 0,97 |
+| 800 | 0,676 | 1,07 |
+
+<a id="thacker"></a>
+### Plano que rota en un cuenco (Thacker)
+
+El agua gira en un cuenco parabólico sin fricción, con la orilla en movimiento permanente. Se compara tras una vuelta completa.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error relativo, 200 × 200 | 0,62 % | ≤ 3,00 % | Cumple |
+| Orden de convergencia | 1,46 | ≥ 0,7 | Cumple |
+
+**Error relativo tras una vuelta**
+
+| Celdas por lado | Error (%) | Orden |
+|---|---|---|
+| 50 | 4,930 | — |
+| 100 | 1,704 | 1,53 |
+| 200 | 0,620 | 1,46 |
+
+<a id="macdonald"></a>
+### Canal con fricción (MacDonald)
+
+Régimen permanente en 1 km de canal con fricción de Manning y tirante variable, en régimen subcrítico y supercrítico (MacDonald et al., 1997).
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error de tirante, subcrítico, 200 celdas | 0,015 % | ≤ 0,030 % | Cumple |
+| Error de caudal, subcrítico, 200 celdas | 0,07 % | ≤ 1,00 % | Cumple |
+| Error de tirante, supercrítico, 200 celdas | 0,061 % | ≤ 0,500 % | Cumple |
+| Error de caudal, supercrítico, 200 celdas | 0,00 % | ≤ 1,00 % | Cumple |
+
+**Error de tirante, régimen subcrítico**
+
+| Celdas | Error (%) | Orden |
+|---|---|---|
+| 50 | 0,110 | — |
+| 100 | 0,039 | 1,48 |
+| 200 | 0,015 | 1,41 |
+
+**Error de tirante, régimen supercrítico**
+
+| Celdas | Error (%) | Orden |
+|---|---|---|
+| 50 | 0,107 | — |
+| 100 | 0,069 | 0,63 |
+| 200 | 0,061 | 0,19 |
+
+En régimen supercrítico el error casi no baja al refinar: queda hacia el final del tramo, donde el perfil elegido es casi crítico y el tirante, muy sensible.
+
+<a id="lomada"></a>
+### Flujo sobre una lomada, con y sin resalto
+
+Canal de 25 m con una lomada de 20 cm. En el primer caso el agua pasa en régimen subcrítico; en el segundo se acelera sobre la lomada y vuelve a frenar en un resalto hidráulico.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error de tirante, subcrítico, 250 celdas | 0,004 % | ≤ 0,100 % | Cumple |
+| Error de tirante, con resalto, 250 celdas | 0,131 % | ≤ 1,000 % | Cumple |
+| Posición del resalto | 3,4 cm | ≤ 20,0 cm | Cumple |
+
+**Error de tirante, subcrítico**
+
+| Celdas | Error (%) | Orden |
+|---|---|---|
+| 60 | 0,067 | — |
+| 125 | 0,016 | 2,09 |
+| 250 | 0,004 | 1,96 |
+
+**Error de tirante, con resalto**
+
+| Celdas | Error (%) | Orden |
+|---|---|---|
+| 60 | 0,828 | — |
+| 125 | 0,246 | 1,75 |
+| 250 | 0,131 | 0,90 |
+
+<a id="resalto-oblicuo"></a>
+### Resalto oblicuo contra una pared
+
+Una corriente rápida (1 m, 8,57 m/s) se desvía 8,95° contra una pared y forma un resalto oblicuo. Con la pared alineada a la malla se mide el esquema; con la pared oblicua, el efecto de representarla con celdas en escalera.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error de tirante, pared alineada | 0,01 % | ≤ 1,00 % | Cumple |
+| Error de tirante, pared escalonada | 1,0 % | ≤ 10,0 % | Cumple |
+
+**Tirante detrás del resalto (exacto: 1,500 m)**
+
+| Celda (m) | Pared alineada (m) | Pared escalonada (m) |
+|---|---|---|
+| 0,50 | 1,497 | 1,521 |
+| 0,25 | 1,500 | 1,515 |
+
+<a id="lamina"></a>
+### Lámina delgada en una ladera
+
+1 l/s por metro sobre césped al 2 %, con desnivel entre celdas mayor que el tirante. Debe dar el tirante normal de Manning.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error máximo de tirante | 0,000 % | ≤ 0,500 % | Cumple |
+
+<a id="camara-calle"></a>
+### Cámara que rebalsa sobre una calle
+
+0,5 m³/s llegan a una cámara sin salida y suben a una calle de 10 m de ancho al 0,5 %. En régimen, la calle lleva todo el caudal con el tirante normal de Manning, 77,7 mm. El gráfico muestra además SWMM acoplado con ANUGA y OpenSWMM 2D.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Error del caudal que sube a la calle | 0,000 % | ≤ 1,000 % | Cumple |
+| Error del tirante a 75 m de la cámara | 0,000 % | ≤ 1,000 % | Cumple |
+| Error del tirante a 125 m de la cámara | 0,000 % | ≤ 1,000 % | Cumple |
+| Error de volumen del conjunto | 0,079 % | ≤ 1,000 % | Cumple |
+
+![Cámara que rebalsa sobre una calle](validation/camara-calle.svg)
+
+<a id="patio-conducto"></a>
+### Patio inundado que desagota por un conducto
+
+Un patio de 30 × 30 m con 30 cm de agua desagota por una boca elevada 5 cm y un conducto de 30 cm. Deben salir 225 m³ y quedar los 5 cm bajo la boca. El gráfico muestra además SWMM acoplado con ANUGA y OpenSWMM 2D.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Nivel final sobre la boca (tiende a 0) | 7,9 mm | ≤ 10,0 mm | Cumple |
+| Diferencia entre lo que salió y lo que falta en el patio | 0,323 % | ≤ 1,000 % | Cumple |
+| Error de volumen del conjunto | 0,260 % | ≤ 1,000 % | Cumple |
+
+![Patio inundado que desagota por un conducto](validation/patio-conducto.svg)
+
+HYDROSIM ubica la boca a la cota del terreno de su celda: para elevarla 5 cm se levantó esa celda (1 m²).
+
+Salieron 218,2 m³ en dos horas; el vaciado sigue, cada vez más lento.
+
+<a id="ida-vuelta"></a>
+### Rebalse y retorno por la misma cámara
+
+180 m³ llegan en 20 min a una cámara cuyo conducto de salida no alcanza. El agua sube a una hondonada y vuelve a bajar por la misma boca. A las 3 h debe haber salido todo. El gráfico muestra además SWMM acoplado con ANUGA y OpenSWMM 2D.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Diferencia entre lo que entró (180 m³) y lo que salió | 0,002 % | ≤ 1,000 % | Cumple |
+| Agua que queda en superficie | 0,004 m³ | ≤ 0,100 m³ | Cumple |
+| Error de volumen del conjunto | 0,001 % | ≤ 1,000 % | Cumple |
+
+![Rebalse y retorno por la misma cámara](validation/ida-vuelta.svg)
+
+## Ensayo de laboratorio
+
+<a id="rubinato"></a>
+### Captación por una boca de cámara (Rubinato)
+
+Agua en lámina de 8 a 11 mm que cae a una cámara de 24 cm de diámetro, con el conducto sin llenar. Se compara el caudal medido con la ley que usa HYDROSIM (vertedero de HEC-22) para el tirante medido.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Diferencia media | 16,3 % | ≤ 25,0 % | Cumple |
+
+**Caudal captado**
+
+| Tirante (mm) | Medido (l/s) | HYDROSIM (l/s) | Diferencia |
+|---|---|---|---|
+| 7,7 | 0,69 | 0,84 | +22 % |
+| 8,2 | 0,77 | 0,93 | +20 % |
+| 8,5 | 0,83 | 0,98 | +18 % |
+| 8,8 | 0,88 | 1,03 | +17 % |
+| 9,0 | 0,90 | 1,07 | +18 % |
+| 9,2 | 0,93 | 1,10 | +18 % |
+| 9,4 | 0,97 | 1,14 | +17 % |
+| 9,7 | 1,06 | 1,19 | +13 % |
+| 9,9 | 1,09 | 1,23 | +13 % |
+| 10,0 | 1,11 | 1,25 | +13 % |
+| 10,2 | 1,14 | 1,29 | +13 % |
+| 10,4 | 1,15 | 1,32 | +15 % |
+| 10,7 | 1,20 | 1,38 | +15 % |
+| 10,8 | 1,21 | 1,40 | +16 % |
+| 11,0 | 1,25 | 1,44 | +15 % |
+
+El mismo ensayo trae 21 mediciones con el conducto en carga. No se comparan: ahí manda la pérdida de carga del chorro dentro de la cámara, que ni SWMM ni HYDROSIM representan. En carga, el caudal por una cámara chica con mucho flujo pasante puede diferir varias veces.
+
+<a id="monai"></a>
+### Ola sobre la costa de Monai
+
+Modelo físico 1:400 del valle de Monai (CRIEPI, Japón): una ola entra por un borde y trepa por la costa. Se comparan los niveles medidos en tres sensores. Celdas de 1,4 cm, 25 s.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Sensor 5: error medio cuadrático sobre el máximo medido | 10,3 % | ≤ 20,0 % | Cumple |
+| Sensor 5: error del máximo | 5,4 % | ≤ 20,0 % | Cumple |
+| Sensor 7: error medio cuadrático sobre el máximo medido | 8,8 % | ≤ 20,0 % | Cumple |
+| Sensor 7: error del máximo | 0,4 % | ≤ 20,0 % | Cumple |
+| Sensor 9: error medio cuadrático sobre el máximo medido | 7,9 % | ≤ 20,0 % | Cumple |
+| Sensor 9: error del máximo | 4,6 % | ≤ 20,0 % | Cumple |
+
+**Sensores (cm)**
+
+| Sensor | Máximo medido | Máximo HYDROSIM | Error medio cuadrático | Atraso del máximo (s) |
+|---|---|---|---|---|
+| 5 | 3,69 | 3,50 | 0,38 | 0,15 |
+| 7 | 3,90 | 3,88 | 0,34 | 0,00 |
+| 9 | 4,54 | 4,33 | 0,36 | 0,20 |
+
+![Ola sobre la costa de Monai](validation/monai.svg)
+
+## Inundación medida
+
+<a id="merewether"></a>
+### Inundación urbana de Merewether, 2007
+
+Barrio de Newcastle, Australia, inundado en junio de 2007 (proyecto ARR 15). 19,7 m³/s corren entre 58 casas. Manning 0,02 en calles y 0,04 en el resto. Se comparan los niveles con cinco marcas relevadas y con el modelo TUFLOW del mismo estudio.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Mayor diferencia con las marcas, 1 m | 0,21 m | ≤ 0,30 m | Cumple |
+| Mayor diferencia con TUFLOW, 1 m | 0,07 m | ≤ 0,30 m | Cumple |
+
+**Niveles (m)**
+
+| Marca | Medido | HYDROSIM 4 m | HYDROSIM 2 m | HYDROSIM 1 m | Agua más cercana, 1 m | TUFLOW |
+|---|---|---|---|---|---|---|
+| 0 | 19,98 | 20,23 | 20,15 | 20,14 | a 0,4 m | 20,08 |
+| 1 | 18,38 | 18,45 | 18,45 | 18,41 | a 0,5 m | 18,36 |
+| 2 | 23,36 | 23,57 | 23,52 | 23,49 | a 4,2 m | 23,56 |
+| 3 | 23,14 | 23,10 | 23,06 | 23,05 | a 0,7 m | 23,11 |
+| 4 | 23,01 | 22,88 | 22,81 | 22,80 | a 0,2 m | 22,77 |
+
+Contra las mismas marcas, la mayor diferencia de TUFLOW es de 0,24 m.
+
+La marca 2 está en la orilla: el terreno del modelo en ese punto (23,56 m) supera en 20 cm el nivel medido y coincide con el de TUFLOW. Se compara con el agua más cercana, como hace el ejemplo original. Un primer criterio propio, que descartaba el agua a más de 3 m, la dejaba sin dato.
+
+El caudal es una estimación del estudio original y las marcas se relevaron después de la crecida: parte de la diferencia es de los datos, no del modelo.
+
+## Otros motores
+
+<a id="ea1"></a>
+### EA 1 · Llenado de una zona desconectada
+
+Canal de 700 m con una hondonada detrás de un umbral a 10,25 m. El nivel sube, la llena y baja: el agua debe quedar retenida a la cota del umbral. Celdas de 10 m, 20 h. Grupo de comparación: HEC-RAS 7.0.1 (dos formulaciones), TELEMAC-2D 9.1.1, ANUGA 4.0.1 y LISFLOOD-FP 8.3 (FV1 y DG2).
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Apartamiento del grupo no mayor que el del motor más apartado (mínimo 1 cm) | 2 de 2 puntos | todos los puntos | Cumple |
+| Nivel máximo dentro del rango de los otros (± 2 cm o 5 % del tirante) | 2 de 2 puntos | todos los puntos | Cumple |
+| Diferencia entre el nivel final retenido y el umbral | 0,29 cm | ≤ 1,00 cm | Cumple |
+
+**Niveles por punto (m)**
+
+| Punto | Máximo HYDROSIM | Máximo de los otros | Apartamiento de HYDROSIM | Mayor apartamiento de otro motor |
+|---|---|---|---|---|
+| 1 | 10,352 | 10,350 a 10,351 | 0,002 | 0,012 (LISFLOOD-FP 8.3 (FV1)) |
+| 2 | 10,352 | 10,350 a 10,351 | 0,001 | 0,012 (LISFLOOD-FP 8.3 (FV1)) |
+
+![EA 1 · Llenado de una zona desconectada](validation/ea1.svg)
+
+<a id="ea2"></a>
+### EA 2 · Llenado de hondonadas
+
+Llanura de 2 × 2 km con 16 hondonadas de medio metro. Entran 97 200 m³ por una esquina y se reparten durante 48 h. Celdas de 20 m. Grupo de comparación: HEC-RAS 7.0.1 (dos formulaciones), TELEMAC-2D 9.1.1, ANUGA 4.0.1 y LISFLOOD-FP 8.3 (FV1 y DG2).
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Apartamiento del grupo no mayor que el del motor más apartado (mínimo 1 cm) | 11 de 11 puntos | todos los puntos | Cumple |
+| Nivel máximo dentro del rango de los otros (± 2 cm o 5 % del tirante) | 11 de 11 puntos | todos los puntos | Cumple |
+| Puntos que la mayoría da secos | 5 secos | secos (menos de 1 cm) | Cumple |
+
+**Niveles por punto (m)**
+
+| Punto | Máximo HYDROSIM | Máximo de los otros | Apartamiento de HYDROSIM | Mayor apartamiento de otro motor |
+|---|---|---|---|---|
+| 1 | 8,589 | 8,580 a 8,592 | 0,006 | 0,044 (LISFLOOD-FP 8.3 (DG2)) |
+| 2 | 8,919 | 8,916 a 8,925 | 0,010 | 0,014 (LISFLOOD-FP 8.3 (DG2)) |
+| 3 | 9,341 | 9,335 a 9,343 | 0,006 | 0,012 (LISFLOOD-FP 8.3 (DG2)) |
+| 4 | 9,748 | 9,735 a 9,756 | 0,003 | 0,006 (LISFLOOD-FP 8.3 (FV1)) |
+| 5 | 8,230 | 8,104 a 8,242 | 0,048 | 0,113 (LISFLOOD-FP 8.3 (DG2)) |
+| 6 | 8,639 | 8,633 a 8,642 | 0,008 | 0,030 (LISFLOOD-FP 8.3 (DG2)) |
+| 7 | 9,018 | 9,011 a 9,019 | 0,005 | 0,017 (LISFLOOD-FP 8.3 (DG2)) |
+| 8 | 9,377 | 9,372 a 9,379 | 0,004 | 0,008 (LISFLOOD-FP 8.3 (DG2)) |
+| 10 | 8,094 | 8,067 a 8,112 | 0,004 | 0,033 (LISFLOOD-FP 8.3 (DG2)) |
+| 11 | 8,543 | 8,490 a 8,546 | 0,015 | 0,044 (LISFLOOD-FP 8.3 (DG2)) |
+| 12 | 8,888 | 8,855 a 8,893 | 0,011 | 0,032 (LISFLOOD-FP 8.3 (DG2)) |
+
+![EA 2 · Llenado de hondonadas](validation/ea2.svg)
+
+<a id="ea4"></a>
+### EA 4 · Avance sobre una llanura
+
+Rotura de una defensa: hasta 20 m³/s entran por 20 m de borde a una llanura seca y plana de 1 × 2 km. Mide la velocidad del frente. Celdas de 5 m, 5 h. Grupo de comparación: HEC-RAS 7.0.1 (dos formulaciones), TELEMAC-2D 9.1.1, ANUGA 4.0.1 y LISFLOOD-FP 8.3 (FV1 y DG2). Los tiempos de llegada y las velocidades se comparan sólo con ANUGA, único con resultados cada 20 s.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Apartamiento del grupo no mayor que el del motor más apartado (mínimo 1 cm) | 6 de 6 puntos | todos los puntos | Cumple |
+| Nivel máximo dentro del rango de los otros (± 2 cm o 5 % del tirante) | 6 de 6 puntos | todos los puntos | Cumple |
+| Tiempo de llegada dentro del rango (± 5 % o 6 min) | 6 de 6 puntos | todos los puntos | Cumple |
+
+**Niveles por punto (m)**
+
+| Punto | Máximo HYDROSIM | Máximo de los otros | Apartamiento de HYDROSIM | Mayor apartamiento de otro motor |
+|---|---|---|---|---|
+| 1 | 0,326 | 0,327 a 0,330 | 0,002 | 0,003 (TELEMAC-2D 9.1.1) |
+| 2 | 0,275 | 0,272 a 0,278 | 0,002 | 0,007 (TELEMAC-2D 9.1.1) |
+| 3 | 0,228 | 0,222 a 0,229 | 0,001 | 0,008 (TELEMAC-2D 9.1.1) |
+| 4 | 0,201 | 0,194 a 0,201 | 0,001 | 0,008 (TELEMAC-2D 9.1.1) |
+| 5 | 0,181 | 0,174 a 0,180 | 0,001 | 0,014 (TELEMAC-2D 9.1.1) |
+| 6 | 0,177 | 0,169 a 0,176 | 0,000 | 0,007 (TELEMAC-2D 9.1.1) |
+
+**Llegada de 5 cm de agua (min)**
+
+| Punto | HYDROSIM | Otros |
+|---|---|---|
+| 1 | 11,7 | 11,1 |
+| 2 | 18,3 | 17,8 |
+| 3 | 32,8 | 32,0 |
+| 4 | 48,3 | 48,1 |
+| 5 | 64,6 | 64,3 |
+| 6 | 68,3 | 68,2 |
+
+**Velocidad máxima (m/s)**
+
+| Punto | HYDROSIM | ANUGA |
+|---|---|---|
+| 1 | 0,42 | 0,41 |
+| 2 | 0,25 | 0,25 |
+| 3 | 0,16 | 0,16 |
+| 4 | 0,12 | 0,12 |
+| 5 | 0,11 | 0,11 |
+| 6 | 0,10 | 0,11 |
+
+![EA 4 · Avance sobre una llanura](validation/ea4.svg)
+
+<a id="ea5"></a>
+### EA 5 · Rotura de una presa en un valle
+
+3 000 m³/s bajan por un valle real de 17 km, con tramos rápidos y lentos. Celdas de 50 m, 30 h. Grupo de comparación: HEC-RAS 7.0.1 (dos formulaciones), TELEMAC-2D 9.1.1, ANUGA 4.0.1 y LISFLOOD-FP 8.3 (FV1 y DG2).
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| Apartamiento del grupo no mayor que el del motor más apartado (mínimo 1 cm) | 6 de 7 puntos (fuera: 6) | todos los puntos | **No cumple** |
+| Nivel máximo dentro del rango de los otros (± 2 cm o 5 % del tirante) | 7 de 7 puntos | todos los puntos | Cumple |
+| Tiempo de llegada dentro del rango (± 5 % o 6 min) | 7 de 7 puntos | todos los puntos | Cumple |
+
+**Niveles por punto (m)**
+
+| Punto | Máximo HYDROSIM | Máximo de los otros | Apartamiento de HYDROSIM | Mayor apartamiento de otro motor |
+|---|---|---|---|---|
+| 1 | 174,840 | 174,689 a 174,859 | 0,020 | 0,089 (LISFLOOD-FP 8.3 (DG2)) |
+| 2 | 166,197 | 166,055 a 166,322 | 0,043 | 0,166 (LISFLOOD-FP 8.3 (DG2)) |
+| 3 | 155,951 | 155,866 a 156,019 | 0,069 | 0,151 (HEC-RAS 7.0.1 (SWE-EM)) |
+| 4 | 152,294 | 152,157 a 152,332 | 0,088 | 0,192 (HEC-RAS 7.0.1 (SWE-EM)) |
+| 5 | 148,687 | 148,515 a 148,686 | 0,111 | 0,200 (LISFLOOD-FP 8.3 (DG2)) |
+| 6 | 173,836 | 173,553 a 173,839 | 0,132 | 0,131 (LISFLOOD-FP 8.3 (DG2)) |
+| 7 | 155,754 | 155,674 a 155,783 | 0,145 | 0,192 (LISFLOOD-FP 8.3 (DG2)) |
+
+**Llegada de 5 cm de agua (min)**
+
+| Punto | HYDROSIM | Otros |
+|---|---|---|
+| 1 | 25,1 | 18,5 a 24,2 |
+| 2 | 42,1 | 36,2 a 42,1 |
+| 3 | 54,1 | 48,1 a 59,1 |
+| 4 | 88,2 | 78,8 a 95,2 |
+| 5 | 194,3 | 180,4 a 215,4 |
+| 6 | 30,1 | 24,4 a 30,2 |
+| 7 | 58,7 | 54,2 a 64,4 |
+
+**Velocidad máxima de HYDROSIM (m/s)**
+
+| Punto | Velocidad |
+|---|---|
+| 1 | 2,37 |
+| 2 | 1,92 |
+| 3 | 2,13 |
+| 4 | 1,90 |
+| 5 | 0,81 |
+| 6 | 2,61 |
+| 7 | 1,49 |
+
+![EA 5 · Rotura de una presa en un valle](validation/ea5.svg)
+
+## Estudio propio
+
+<a id="convergencia"></a>
+### Tamaño de celda en un valle real
+
+El caso EA 5 con celdas de 100 a 12,5 m sobre un terreno de 10 m. Muestra cuánto cambian los resultados sólo por la malla. Primeras 4 h.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| La diferencia con la malla más fina baja al refinar | 0,19 → 0,04 → 0,02 m | decreciente | Cumple |
+
+**Diferencia media con la malla de 12,5 m, en los siete puntos**
+
+| Celda (m) | Nivel máximo (m) | Tirante máximo (m) | Llegada (min) | Área inundada (km²) |
+|---|---|---|---|---|
+| 100,0 | 0,19 | 0,10 | 0,8 | 8,16 |
+| 50,0 | 0,04 | 0,05 | 0,5 | 8,45 |
+| 25,0 | 0,02 | 0,03 | 0,1 | 8,53 |
+| 12,5 | — | — | — | 8,54 |
+
+**Nivel máximo por punto (m)**
+
+| Punto | 100 m | 50 m | 25 m | 12,5 m |
+|---|---|---|---|---|
+| 1 | 174,91 | 174,84 | 174,82 | 174,80 |
+| 2 | 166,30 | 166,20 | 166,19 | 166,18 |
+| 3 | 156,08 | 155,95 | 155,90 | 155,89 |
+| 4 | 152,63 | 152,29 | 152,23 | 152,20 |
+| 5 | 147,17 | 147,25 | 147,25 | 147,25 |
+| 6 | 174,04 | 173,84 | 173,92 | 173,86 |
+| 7 | 155,93 | 155,75 | 155,74 | 155,72 |
+
+<a id="sensibilidad"></a>
+### Qué datos y parámetros pesan más
+
+El caso EA 5 con celdas de 50 m, cambiando una cosa por vez. Primeras 4 h.
+
+| Criterio | Obtenido | Límite | |
+|---|---|---|---|
+| El paso de tiempo y el umbral seco pesan menos que cualquier dato de entrada | 0,000 m contra 0,145 m | menos de un décimo | Cumple |
+
+**Cambio medio respecto de la corrida base, en los siete puntos**
+
+| Cambio | Nivel máximo (m) | Llegada (min) | Área inundada |
+|---|---|---|---|
+| Manning +20 % | 0,152 | 6,5 | -3,2 % |
+| Manning −20 % | 0,145 | 6,7 | 1,7 % |
+| Caudal +20 % | 0,396 | 6,4 | 5,8 % |
+| Caudal −20 % | 0,629 | 9,9 | -10,6 % |
+| Esquema de primer orden | 0,057 | 1,2 | 1,2 % |
+| Paso de tiempo a la mitad (Courant 0,2) | 0,000 | 0,0 | 0,0 % |
+| Umbral seco de 1 mm (base: 0,01 mm) | 0,000 | 0,0 | 0,0 % |
+<!-- /detalle -->

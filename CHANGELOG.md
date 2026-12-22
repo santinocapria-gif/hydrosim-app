@@ -1,5 +1,20 @@
 # Changelog
 
+## [Sin publicar] — Fase 7: Validación
+### Agregado
+- `hs-validation` y el programa `hydrosim-validate`: 20 casos contra soluciones exactas, ensayos de laboratorio, una crecida medida y otros motores, más un estudio de convergencia y otro de sensibilidad.
+- `docs/VALIDATION_REPORT.md`: resultados, capacidades y límites de cada motor. Lo actualiza el programa.
+- `validation/`: datos de los casos con licencia abierta; el resto se baja con `--fetch` y suma de control.
+
+### Corregido
+- **El agua no entraba por un borde con caudal o nivel si el dominio era un polígono.** El limitador de vaciado tomaba como donante a la celda de afuera, siempre seca. Afecta a las corridas anteriores con esos bordes: **hay que repetirlas**. Las de lluvia no cambian. El caudal entrante informado en el balance salía 0.
+- Un nivel impuesto podía acelerar el agua sin límite: en una celda de esquina con dos caras de borde y al llenar de golpe un dominio seco.
+
+### Limitaciones conocidas
+- 19 de 20 casos cumplen. EA 5 se aparta 0,1 cm más que el límite en uno de sus siete puntos.
+- Sin datos para EA 3, 6A, 6B, 7, 8A y 8B: esas situaciones no están validadas.
+- La captación por bocas sale 16 % alta con láminas finas, contra ensayos de laboratorio.
+
 ## [Sin publicar] — Fase 6: Visualización avanzada
 ### Agregado
 - Vista 3D de resultados: superficie del agua coloreada por tirante o velocidad, fondo del modelo, flechas de velocidad, partículas trazadoras, edificios, geometría apoyada en el terreno y red enterrada con el nivel de cada cámara y el llenado de los conductos en el instante mostrado.

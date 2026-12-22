@@ -1,6 +1,6 @@
 # HYDROSIM — Arquitectura propuesta
 
-Estado: **propuesta, pendiente de aprobación**. Certeza: [V] verificado · [P] posible · [I] investigar · [D] desarrollo propio.
+Estado: **aprobada** (2026-12-20). Cada sección dice qué quedó distinto al implementar. Certeza: [V] verificado · [P] posible · [I] investigar · [D] desarrollo propio.
 
 ## 1. Principios
 1. **Cálculo y visualización desacoplados**: los solvers escriben resultados; el render sólo lee resultados. Ninguna crate de render depende de una de solver ni viceversa.
@@ -157,7 +157,8 @@ Estado (Fase 4): implementado en CPU f64, con estas diferencias respecto del dis
 - `h_dry` = 1e-5 m: el agua por debajo no se mueve, pero se conserva y puede infiltrar.
 - Lluvia e infiltración se aplican cada 1 s, no en cada paso hidráulico.
 - Edificios: sólo celdas bloqueadas; la lluvia del techo se reparte en las celdas vecinas.
-- **Pendientes**: curva h–Q, inercial local (5.3), EA benchmarks.
+- **Pendientes**: curva h–Q e inercial local (5.3).
+- Validación: `docs/VALIDATION_REPORT.md`.
 
 ### 5.3 Solver intermedio opcional — inercial local (Bates 2010)
 Para dominios rurales grandes y flujo lento. Advertencia automática cuando Fr > 0.5 o pendientes fuertes.

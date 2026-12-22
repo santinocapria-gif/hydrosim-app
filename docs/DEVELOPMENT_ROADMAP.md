@@ -36,11 +36,13 @@ Complejidad relativa: S (días) · M (1–2 semanas) · L (3–6 semanas) · XL 
 | 8 Postproceso | Hidrogramas, perfiles, comparación de escenarios, CSV, PDF, MP4 | L | Informe PDF reproducible de un escenario |
 | 9 Optimización | GPU wgpu, bloques refinados, memoria, mallas grandes | XL | Benchmarks reproducibles; GPU activado sólo si cumple ADR-008 |
 
-Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cumplidos. **Falta para cerrarla**: EA tests 1–8 (requieren sus datos) y el solver inercial local.
+Estado de la Fase 4: solver, bordes, edificios, balance y casos analíticos cumplidos. EA 1, 2 y 4 cumplidos en la Fase 7; EA 5, en 6 de 7 puntos. **Falta para cerrarla**: EA 3, 6A, 6B, 7 y 8B (faltan sus datos) y el solver inercial local.
 
 Estado de la Fase 5: elementos, `.inp`, acoplamiento, desbordes, obstrucciones y fallas cumplidos; error conjunto 0,006 % en el evento de prueba, hasta 0,8 % en llenados bruscos. **Falta para cerrarla**: EA test 8A (requiere sus datos).
 
 Estado de la Fase 6: contenido completo. **Falta para cerrarla**: comprobar la fluidez con 1 M de celdas en una placa de video real; el entorno de desarrollo no tiene.
+
+Estado de la Fase 7: cumplida. 19 de 20 casos cumplen; EA 5 queda 0,1 cm afuera en un punto. `docs/VALIDATION_REPORT.md` detalla qué está validado y qué no.
 
 Nota: la Fase 7 no es la primera validación; cada fase valida su propio incremento. Fase 7 consolida y compara contra motores externos.
 
@@ -52,11 +54,11 @@ Nota: la Fase 7 no es la primera validación; cada fase valida su propio increme
 
 **Criterio**: ejecutar de punta a punta los 20 pasos del §18 en una versión reducida, con balance global < 0.5 % y validaciones de Fase 4/5 pasando.
 
-## Tolerancias de balance propuestas (a justificar con datos en Fase 7)
+## Tolerancias de balance
+Justificadas con datos en `docs/VALIDATION_REPORT.md`.
 - Solver 2D aislado en f64: error relativo < 1e-8 (es conservativo por construcción; mayor indica bug).
 - 2D en GPU f32: < 1e-4 relativo.
 - SWMM aislado: el reportado por SWMM; advertencia si > 1 %, error si > 5 % (práctica habitual en modelación SWMM).
 - Global acoplado: advertencia > 0.5 %, error > 2 %.
 
-## Próximo paso
-Esperar aprobación. Con aprobación: crear repositorio Git (privado), CLAUDE.md, README.md, CHANGELOG.md, TESTING.md y comenzar Fase 1.
+

@@ -15,7 +15,7 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 
 ## ADR-003 HEC-RAS sólo como referencia de validación
 - **Razones**: código cerrado [V]; sin API 2D paso a paso; términos de uso.
-- **Uso**: modelos equivalentes ejecutados en HEC-RAS 6.x; lectura de HDF5 en `hs-validation`.
+- **Uso**: `hs-validation` compara con resultados publicados de HEC-RAS 7.0.1 (Benchmark1d2d, Apache-2.0). No hace falta tener HEC-RAS ni leer sus archivos.
 
 ## ADR-004 Solver 2D propio: FV Godunov HLLC + reconstrucción hidrostática, explícito
 - **Razones**: conservación exacta, captura sub/supercrítico y frentes secos, well-balanced, masivamente paralelo (CPU/GPU); esquema estándar en la literatura y en TRITON/SERGHEI/HiPIMS. Ninguna biblioteca Rust equivalente; integrar C++/CUDA externo perdería control del acoplamiento y del balance.
@@ -80,7 +80,7 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
   - El volumen perdido al llenar un conducto seco es proporcional al largo del tramo: 1,6 / 0,65 / 0,32 % con 40 / 10 / 5 m.
 - **Costo**: con `SLOT` la sección en carga crece con la presión y la pérdida por fricción sale hasta 5 % menor que Manning. Con `EXTRAN` coincide (0,03 %), pero se priorizó conservar el agua.
 - **Captación**: ecuaciones de HEC-22 (las mismas que usa SWMM 5.2), con el tirante del modelo 2D en vez de las fórmulas de eficiencia en pendiente.
-- **Revisar** en Fase 7, con el EA test 8A.
+- **Revisado en Fase 7**: tres casos acoplados con solución exacta y un ensayo de laboratorio lo confirman. EA 8A sigue pendiente por falta de datos.
 
 ## ADR-018 Superficie del agua en la GPU
 - **Decisión**: fondo y dos instantes van como texturas de una celda por texel. Los vértices son las esquinas de celda y se calculan en el shader; no hay malla en memoria. Las partículas se mueven en un compute shader.

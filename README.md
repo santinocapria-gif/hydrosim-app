@@ -2,7 +2,7 @@
 
 Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drenaje pluvial, escurrimiento superficial e inundaciones. Windows 10/11, ejecución 100 % local.
 
-> Estado: **Fase 6 — Visualización avanzada** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El solver 2D y su acoplamiento con la red están verificados con soluciones analíticas y balance, pero no con los EA 2D benchmarks ni contra otro motor: no usar para ingeniería.
+> Estado: **Fase 7 — Validación** (ver [roadmap](docs/DEVELOPMENT_ROADMAP.md)). El [informe de validación](docs/VALIDATION_REPORT.md) dice qué situaciones están respaldadas y cuáles no: leerlo antes de usar un resultado.
 
 ## Qué funciona hoy
 - Aplicación de escritorio con paneles acoplables (proyecto, capas, vistas, propiedades, simulación, registro).
@@ -13,6 +13,7 @@ Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drena
 - Simulación 2D de aguas someras con lluvia, infiltración, edificios y bordes; mapas de tirante y velocidad, caudales y balance de volumen.
 - Red de drenaje editable (cámaras, sumideros, conductos, vertederos, bombas, descargas), importación y exportación `.inp`, y simulación conjunta con la superficie.
 - Resultados en 3D: agua por tirante o velocidad, flechas, partículas, red enterrada con su llenado y edificios. Línea de tiempo con reproducción, consulta en un punto y corrida en vivo.
+- Batería de validación con 20 casos (`hydrosim-validate`).
 - CLI `hydrosim` para uso sin interfaz.
 
 ## Compilar (Windows)
@@ -39,7 +40,7 @@ Logs de la app: `%LOCALAPPDATA%\HYDROSIM\logs`. Nivel con `HYDROSIM_LOG=debug`.
 ## Documentación
 - [Investigación técnica](docs/TECHNICAL_RESEARCH.md) · [Comparación de motores](docs/ENGINE_COMPARISON.md) · [Licencias](docs/LICENSE_AUDIT.md)
 - [Arquitectura](docs/ARCHITECTURE.md) · [Decisiones](docs/TECHNOLOGY_DECISIONS.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)
-- [Pruebas](TESTING.md) · [Cambios](CHANGELOG.md)
+- [Informe de validación](docs/VALIDATION_REPORT.md) · [Pruebas](TESTING.md) · [Cambios](CHANGELOG.md)
 
 ## Licencias de terceros
 EPA SWMM es de dominio público; HYDROSIM no está avalado por la EPA. Ver [LICENSE_AUDIT](docs/LICENSE_AUDIT.md).

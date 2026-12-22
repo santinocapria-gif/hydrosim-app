@@ -39,7 +39,7 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 El contraste con SWMM valida la infiltración, no la lluvia neta como predicción de caudal: no hay tránsito.
 
 ## Cobertura agregada en Fase 4
-Casos con solución exacta (`crates/hs-surface/tests/analytic.rs`; L1 relativo salvo indicación, valores medidos):
+Casos con solución exacta (ahora en `crates/hs-validation`; L1 relativo salvo indicación, valores medidos):
 
 | Caso | Mallas | Error | Qué ejercita |
 |---|---|---|---|
@@ -82,10 +82,6 @@ El segundo y el tercero son llenados bruscos de conductos secos, el caso más ex
 | `hs-simulation` | integral de las tablas = volúmenes del resumen, red desconectada = sin red, red en otro CRS y con caudal propio, corridas de la Fase 4 legibles | Lo guardado es lo calculado |
 | `hs-project` | migración a v6, red ida y vuelta exacta | No se pierden datos |
 
-**Pendiente para declarar validado el acoplamiento**: EA test 8A y comparación con otro motor.
-
-**Pendiente para declarar validado el solver**: EA 2D benchmarks 1–8 (sus datos no están en el repositorio) y comparación con otro motor (Fase 7).
-
 Validación manual con un DWG real de AutoCAD (AC1032, 7 MB, 70 mil entidades en espacio modelo): lectura en <1 s, plano coherente en la vista 2D. No se versiona por ser un archivo del usuario. Halló dos defectos, ya cubiertos por tests: polilíneas cerradas sin área (se importan como líneas) y rayas espurias al dibujar trazos (ahora sin uniones).
 
 ## Cobertura agregada en Fase 6
@@ -103,7 +99,20 @@ Los tests de render se omiten si no hay adaptador gráfico (aviso en la salida).
 
 Prueba manual con 960 000 celdas y 61 instantes: se reproduce entera sin saltear instantes, a 2 cuadros/s dibujando por software en 4 núcleos. **Falta medirlo en una placa de video**: es el criterio de salida de la fase.
 
+## Cobertura agregada en Fase 7
+`docs/VALIDATION_REPORT.md` tiene los casos, los criterios y los resultados.
+
+```bash
+cargo run --release -p hs-validation -- --list                 # casos
+cargo run --release -p hs-validation -- ritter ea1             # algunos
+cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.md  # todos
+```
+
+- `cargo test` corre los casos cortos (`crates/hs-validation/tests/battery.rs`): un cambio que empeore el solver rompe la suite.
+- Correr todos los casos y actualizar el informe cuando cambie el solver, el acoplamiento o la malla.
+- Tests nuevos en `hs-surface`: entrada de agua junto a celdas fuera del dominio (cuatro lados, caudal y nivel), nivel impuesto en una esquina, llenado brusco.
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
-- Solvers: no se declaran validados sin los casos de referencia del roadmap (lago en reposo, Ritter/Stoker, Thacker, MacDonald, EA 2D benchmarks 1–8, 8A para 1D/2D).
-- Tolerancias de balance: ver `docs/DEVELOPMENT_ROADMAP.md`.
+- Solvers: no se declara validada una capacidad que no tenga un caso en `docs/VALIDATION_REPORT.md`.
+- Tolerancias de balance: ver `docs/VALIDATION_REPORT.md`.
