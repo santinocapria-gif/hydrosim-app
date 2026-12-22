@@ -38,6 +38,11 @@ impl OrbitCamera {
             * glam::camera::rh::view::look_at_mat4(self.eye(), self.target, Vec3::Z)
     }
 
+    /// Tamaño en el terreno de un píxel, por metro de distancia.
+    pub fn pixel_size(&self, viewport_h: u32) -> f32 {
+        2.0 * (self.fov_y * 0.5).tan() / viewport_h.max(1) as f32
+    }
+
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         self.yaw += dyaw;
         self.pitch = (self.pitch + dpitch).clamp(5f32.to_radians(), 89f32.to_radians());

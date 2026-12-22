@@ -16,6 +16,23 @@ pub struct TerrainVertex {
     pub grad: [f32; 2],
 }
 
+/// Origen de las coordenadas locales: caben en `f32` sin perder milímetros.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LocalFrame {
+    pub origin_xy: (f64, f64),
+    pub z_ref: f64,
+}
+
+impl LocalFrame {
+    pub fn local(&self, p: [f64; 2], z: f64) -> [f32; 3] {
+        [
+            (p[0] - self.origin_xy.0) as f32,
+            (p[1] - self.origin_xy.1) as f32,
+            (z - self.z_ref) as f32,
+        ]
+    }
+}
+
 pub struct TerrainMesh {
     pub vertices: Vec<TerrainVertex>,
     pub indices: Vec<u32>,
@@ -115,6 +132,13 @@ impl TerrainMesh {
             grid_h: gh,
             cell,
             zs,
+        }
+    }
+
+    pub fn frame(&self) -> LocalFrame {
+        LocalFrame {
+            origin_xy: self.origin_xy,
+            z_ref: self.z_ref,
         }
     }
 
