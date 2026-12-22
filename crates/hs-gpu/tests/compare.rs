@@ -8,6 +8,15 @@ use hs_mesh::{Grid, Side};
 use hs_model::hydrology::{Hyetograph, InfiltrationModel, MM, MM_H};
 use hs_model::surface::RatingCurve;
 use hs_surface::{Boundary, Order, Params, Solver, SurfaceMaterial, TimeSeries};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Un test a la vez usa la placa, como en la aplicación: una simulación por
+/// proceso. Con varios dispositivos abriéndose y cerrándose a la vez, el
+/// emulador de Windows (WARP) a veces termina el proceso.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static CARD: Mutex<()> = Mutex::new(());
+    CARD.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn accelerate(s: &mut Solver) -> bool {
     match Device::open() {
@@ -118,6 +127,7 @@ fn differences(a: impl Iterator<Item = f64>, b: impl Iterator<Item = f64>) -> (f
 /// volumen, exacto.
 #[test]
 fn same_result_as_the_cpu_with_everything_on() {
+    let _card = one_at_a_time();
     let case = everything();
     let (mut cpu, mut gpu) = (case.solver(), case.solver());
     if !accelerate(&mut gpu) {
@@ -178,6 +188,7 @@ fn same_result_as_the_cpu_with_everything_on() {
 /// Un lago sobre fondo irregular, a 2000 m de altura, sigue quieto.
 #[test]
 fn lake_at_rest_stays_at_rest() {
+    let _card = one_at_a_time();
     let g = Grid::rectangular(70, 9, 1.0, 0.02, |x, y| {
         2000.0 + 1.5 * (0.7 * x).sin() * (0.9 * y).cos() + 0.02 * x
     });
@@ -199,6 +210,7 @@ fn lake_at_rest_stays_at_rest() {
 /// Rotura de presa sobre lecho seco: el frente avanza igual.
 #[test]
 fn dam_break_on_dry_bed() {
+    let _card = one_at_a_time();
     let g = Grid::rectangular(400, 3, 1.0, 0.0, |_, _| 0.0);
     let make = || {
         let mut s = Solver::new(&g, Params::default(), vec![], vec![IMPERVIOUS], None).unwrap();
@@ -226,6 +238,7 @@ fn dam_break_on_dry_bed() {
 /// se vigilen las celdas o no.
 #[test]
 fn exchanges_are_exact_and_agree_with_the_cpu() {
+    let _card = one_at_a_time();
     let g = Grid::rectangular(40, 40, 1.0, 0.02, |x, y| 0.01 * (x + y));
     let run = |device: bool, watch: bool| {
         let mut s = Solver::new(&g, Params::default(), vec![], vec![IMPERVIOUS], None).unwrap();
@@ -264,6 +277,7 @@ fn exchanges_are_exact_and_agree_with_the_cpu() {
 
 #[test]
 fn rejects_what_it_cannot_do() {
+    let _card = one_at_a_time();
     let Ok(d) = Device::open() else { return };
     let g = Grid::rectangular(8, 8, 1.0, 0.02, |_, _| 0.0);
     let p = Params {
@@ -288,6 +302,7 @@ fn rejects_what_it_cannot_do() {
 
 #[test]
 fn measures_this_computer() {
+    let _card = one_at_a_time();
     let Ok(d) = Device::open() else { return };
     let m = hs_gpu::measure(150).unwrap();
     println!("{m:?}, ventaja {:.2}", m.gain());
