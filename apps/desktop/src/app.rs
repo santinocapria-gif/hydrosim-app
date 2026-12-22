@@ -108,6 +108,8 @@ pub(crate) struct AppState {
     pub(crate) hydro: crate::hydro_ui::HydroUi,
     pub(crate) network: crate::network_ui::NetworkUi,
     pub(crate) surface: crate::surface_ui::SurfaceUi,
+    pub(crate) playback: crate::playback::Playback,
+    pub(crate) view3d: crate::view3d::View3d,
     modal: Modal,
     log: Vec<LogLine>,
     swmm: SwmmRun,
@@ -137,6 +139,8 @@ impl AppState {
             hydro: crate::hydro_ui::HydroUi::default(),
             network: crate::network_ui::NetworkUi::default(),
             surface: crate::surface_ui::SurfaceUi::default(),
+            playback: Default::default(),
+            view3d: Default::default(),
             modal: Modal::None,
             log: Vec::new(),
             swmm: SwmmRun::default(),
@@ -258,6 +262,8 @@ impl AppState {
         self.hydro = crate::hydro_ui::HydroUi::default();
         self.network = crate::network_ui::NetworkUi::default();
         self.surface = crate::surface_ui::SurfaceUi::default();
+        self.playback = Default::default();
+        self.view3d.reset();
         self.vector.active = project.vectors.first().map(|v| v.id);
         self.open = Some(OpenProject {
             store,
@@ -304,6 +310,8 @@ impl AppState {
         self.hydro = crate::hydro_ui::HydroUi::default();
         self.network = crate::network_ui::NetworkUi::default();
         self.surface = crate::surface_ui::SurfaceUi::default();
+        self.playback = Default::default();
+        self.view3d.reset();
         if let Some(o) = self.open.take() {
             let root = o.store.root().display().to_string();
             match o.store.close() {
@@ -650,11 +658,13 @@ impl eframe::App for HydrosimApp {
         crate::terrain_ui::poll(st);
         crate::vector_ui::poll(st);
         crate::hydro_ui::poll(st);
+        crate::playback::poll(st, &ctx);
         crate::surface_ui::poll(st, &ctx);
         if crate::terrain_ui::busy_label(st).is_some()
             || st.vector.busy
             || crate::hydro_ui::busy(st)
             || crate::surface_ui::busy(st)
+            || crate::playback::busy(st)
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -769,22 +779,15 @@ impl TabViewer for Viewer<'_> {
             Tab::Simulation => simulation(app, ui),
             Tab::Activity => activity(app, ui),
             Tab::View2D => crate::terrain_ui::view2d(app, ui),
-            Tab::View3D => crate::terrain_ui::view3d(app, ui, self.render_state),
+            Tab::View3D => crate::view3d::view(app, ui, self.render_state),
             Tab::Hydrology => crate::hydro_ui::panel(app, ui),
             Tab::Network => crate::network_ui::panel(app, ui),
             Tab::Surface => crate::surface_ui::panel(app, ui),
             Tab::Layers => crate::terrain_ui::layers_panel(app, ui),
             Tab::Results => crate::surface_ui::results(app, ui),
-            Tab::Timeline => future(ui, "Línea de tiempo", "Fase 6"),
+            Tab::Timeline => crate::playback::panel(app, ui),
         }
     }
-}
-
-/// Panel de una funcionalidad aún no implementada: lo dice explícitamente.
-fn future(ui: &mut egui::Ui, what: &str, phase: &str) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(format!("{what}: no implementado todavía.")).color(theme::MUTED));
-    ui.label(RichText::new(format!("Planificado en {phase}.")).color(theme::MUTED));
 }
 
 fn project_tree(app: &mut AppState, ui: &mut egui::Ui) {

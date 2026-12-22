@@ -266,7 +266,7 @@ fn vector_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) k: u32) -> 
     let a = ARROW[v];
     let len = size * clamp(speed / g.grid.w, 0.2, 1.0);
     let xy = cell_xy(vec2<f32>(c) + 0.5) + dir * a.x * len
-        + vec2<f32>(-dir.y, dir.x) * a.y * size * 0.8;
+        + vec2<f32>(-dir.y, dir.x) * a.y * mix(len, size, 0.3);
     let p = exag(vec3<f32>(xy, bed_at(cell) + q.x));
     o.clip = project_lifted(p, size);
     return o;
@@ -376,17 +376,25 @@ fn particle_vs(
     let head = exag(vec3<f32>(cell_xy(pos), bed_at(cell) + s.x));
     let px = pixel_at(head);
     let len = max(2.0 * g.grid.z, 16.0 * px) * clamp(speed / g.grid.w, 0.15, 1.0);
-    var tail = vec3<f32>(head.xy - vel / speed * len, head.z);
-    let tc = cell_of(tail.xy);
-    let ts = state_at(tc);
-    if (wet(ts)) { tail.z = (bed_at(tc) + ts.x) * g.view.x; }
+    // La estela no sale del agua: se acorta hasta caer en una celda mojada.
+    var tail = head;
+    for (var k = 1.0; k > 0.1; k *= 0.5) {
+        let xy = head.xy - vel / speed * len * k;
+        let c = cell_of(xy);
+        let q = state_at(c);
+        if (wet(q)) {
+            tail = vec3<f32>(xy, (bed_at(c) + q.x) * g.view.x);
+            break;
+        }
+    }
+    if (all(tail == head)) { return o; }
     let end = array<u32, 6>(0u, 0u, 1u, 0u, 1u, 1u)[v];
     let side = array<f32, 6>(-1.0, 1.0, 1.0, -1.0, 1.0, -1.0)[v];
     let p = select(head, tail, end == 1u);
     let n = normalize(cross(head - tail, g.eye.xyz - head) + vec3<f32>(0.0, 0.0, 1e-9));
-    o.clip = project_lifted(p + n * side * px * 0.9, 2.0 * g.grid.z + 4.0 * px);
+    o.clip = project_lifted(p + n * side * px * 0.8, 2.0 * g.grid.z + 4.0 * px);
     let fade = min(1.0, 4.0 * min(age.x, age.y - age.x) / age.y + 0.1);
-    o.color = vec4<f32>(1.0, 1.0, 1.0, select(0.95, 0.0, end == 1u) * fade);
+    o.color = vec4<f32>(1.0, 1.0, 1.0, select(0.9, 0.0, end == 1u) * fade);
     return o;
 }
 

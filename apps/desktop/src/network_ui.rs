@@ -27,9 +27,9 @@ const NAMES_SCALE: f64 = 0.35;
 /// Llenado desde el que se avisa y desde el que se considera en carga.
 const FULL: [f64; 2] = [0.8, 0.99];
 
-const NODE: Color32 = Color32::from_rgb(235, 235, 240);
-const LINK: Color32 = Color32::from_rgb(80, 190, 200);
-const INLET: Color32 = Color32::from_rgb(240, 200, 90);
+pub(crate) const NODE: Color32 = Color32::from_rgb(235, 235, 240);
+pub(crate) const LINK: Color32 = Color32::from_rgb(80, 190, 200);
+pub(crate) const INLET: Color32 = Color32::from_rgb(240, 200, 90);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Tool {
@@ -93,6 +93,15 @@ fn current(app: &AppState) -> Option<&Network> {
         .iter()
         .find(|n| Some(n.id) == app.network.active)
         .or(p.networks.first())
+}
+
+/// Red a dibujar, si no está oculta.
+pub(crate) fn visible(app: &AppState) -> Option<&Network> {
+    current(app).filter(|_| !app.network.hidden)
+}
+
+pub(crate) fn is_hidden(app: &AppState) -> bool {
+    app.network.hidden
 }
 
 /// Reemplaza la red por una versión editada y guarda la anterior. `key` es el
@@ -1552,7 +1561,7 @@ fn run_colors(app: &AppState) -> Option<&NetworkSummary> {
     crate::surface_ui::shown_run(app)?.summary.network.as_ref()
 }
 
-fn fill_color(f: f64) -> Color32 {
+pub(crate) fn fill_color(f: f64) -> Color32 {
     if f >= FULL[1] {
         theme::ERROR
     } else if f >= FULL[0] {
@@ -1706,6 +1715,10 @@ pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::
     if app.network.hidden || current(app).is_none() || run_colors(app).is_none() {
         return;
     }
+    legend(painter, view, "Red: máximos de la corrida");
+}
+
+pub(crate) fn legend(painter: &egui::Painter, view: egui::Rect, title: &str) {
     let font = egui::FontId::proportional(12.0);
     let ink = Color32::from_gray(235);
     let at = view.left_top() + egui::vec2(12.0, 10.0);
@@ -1720,7 +1733,7 @@ pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::
             ink,
         );
     };
-    line(0, "Red: máximos de la corrida", 8.0);
+    line(0, title, 8.0);
     for (k, c, t) in [
         (1, theme::OK, "Conducto con capacidad libre"),
         (2, theme::WARN, "Más del 80 % lleno"),

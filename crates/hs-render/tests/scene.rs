@@ -156,21 +156,32 @@ impl Bench {
 
     /// Color en un punto local.
     fn at(&self, p: Vec3) -> [f32; 3] {
+        Self::pixel(&self.pixels, self.offset(p))
+    }
+
+    fn pixel(pixels: &[u8], at: usize) -> [f32; 3] {
+        [0, 1, 2].map(|k| pixels[at + k] as f32 / 255.0)
+    }
+
+    fn offset(&self, p: Vec3) -> usize {
         let (w, h) = SIZE;
         let q = self.camera.view_proj(w as f32 / h as f32).project_point3(p);
         let x = ((q.x * 0.5 + 0.5) * w as f32) as u32;
         let y = ((0.5 - q.y * 0.5) * h as f32) as u32;
-        let i = ((y * w + x) * 4) as usize;
-        [0, 1, 2].map(|k| self.pixels[i + k] as f32 / 255.0)
+        ((y * w + x) * 4) as usize
     }
 
-    /// Centro de la celda `(i, j)`, filas hacia el sur.
-    fn cell(&self, i: usize, j: usize) -> [f32; 3] {
-        self.at(Vec3::new(
+    fn pixel_of(&self, i: usize, j: usize) -> usize {
+        self.offset(Vec3::new(
             i as f32 + 0.5,
             self.n as f32 - j as f32 - 0.5,
             0.0,
         ))
+    }
+
+    /// Color del centro de la celda `(i, j)`, filas hacia el sur.
+    fn cell(&self, i: usize, j: usize) -> [f32; 3] {
+        Self::pixel(&self.pixels, self.pixel_of(i, j))
     }
 
     fn particles(&self) -> Vec<[f32; 8]> {
@@ -222,6 +233,47 @@ fn water_shows_only_in_wet_cells_with_the_scale_color() {
     b.draw([0.0; 2]);
     assert!(near(b.cell(15, 15), sample(&WATER, 0.009)));
     assert!(near(b.cell(15, 10), dry));
+}
+
+/// Un centímetro de agua sobre una pendiente se ve entero desde lejos, sin
+/// que el fondo asome entre las celdas.
+#[test]
+fn thin_water_does_not_flicker_from_afar() {
+    let Some(mut b) = Bench::new(600) else { return };
+    let bed: Vec<f32> = (0..600 * 600)
+        .map(|k| 10.0 + (k % 600) as f32 * 0.01 + (k / 600) as f32 * 0.003)
+        .collect();
+    let g = GridView {
+        nx: 600,
+        ny: 600,
+        dx: 1.0,
+        origin: [0.0, 600.0],
+        bed: &bed,
+    };
+    let frame = LocalFrame {
+        origin_xy: (0.0, 0.0),
+        z_ref: 10.0,
+    };
+    b.scene
+        .set_grid(b.device, b.queue, Some(&g), frame)
+        .unwrap();
+    let s = b.cells(|_, _| [0.011, 0.0, 0.0]);
+    b.states(&s, &s);
+    b.camera.pitch = 0.5;
+    b.camera.yaw = 0.6;
+    b.camera.distance = 1200.0;
+    b.draw([0.0; 2]);
+    let blue = sample(&WATER, 0.011);
+    for j in (30..580).step_by(25) {
+        for i in (30..580).step_by(25) {
+            let z = bed[j * 600 + i] - 10.0;
+            let c = b.at(Vec3::new(i as f32 + 0.5, 599.5 - j as f32, z));
+            assert!(
+                (0..3).all(|k| (c[k] - blue[k]).abs() < 0.12),
+                "{i},{j}: {c:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -390,6 +442,40 @@ fn particles_travel_with_the_simulated_time() {
         .filter(|(p, q)| p[5] > 0.0 && p[..2] == q[..2])
         .count();
     assert_eq!(same, after.iter().filter(|p| p[5] > 0.0).count());
+}
+
+#[test]
+fn particle_trails_stay_in_the_water() {
+    let Some(mut b) = Bench::new(64) else { return };
+    let pool = |i: usize, j: usize| (24..40).contains(&i) && (24..40).contains(&j);
+    let s = b.cells(|i, j| {
+        if pool(i, j) {
+            [0.3, 1.0, 0.0]
+        } else {
+            [0.0; 3]
+        }
+    });
+    b.states(&s, &s);
+    b.draw([0.0; 2]);
+    let plain = b.pixels.clone();
+    b.style.particles = true;
+    b.draw([0.0; 2]);
+    let changed = |b: &Bench, i, j| {
+        let now = b.cell(i, j);
+        let before = Bench::pixel(&plain, b.pixel_of(i, j));
+        !near(now, before)
+    };
+    let mut inside = 0;
+    for j in 0..64 {
+        for i in 0..64 {
+            if pool(i, j) {
+                inside += usize::from(changed(&b, i, j));
+            } else if !(23..41).contains(&i) || !(23..41).contains(&j) {
+                assert!(!changed(&b, i, j), "traza en seco: {i},{j}");
+            }
+        }
+    }
+    assert!(inside > 30, "{inside}");
 }
 
 #[test]

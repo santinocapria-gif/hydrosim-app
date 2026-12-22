@@ -116,6 +116,13 @@ fn layers(app: &AppState) -> &[VectorLayer] {
     app.open.as_ref().map_or(&[], |o| &o.project.vectors)
 }
 
+/// Capas visibles y un número que cambia con cada edición.
+pub(crate) fn visible(app: &AppState) -> (u64, Vec<&VectorLayer>) {
+    let v = &app.vector;
+    let l = layers(app).iter().filter(|l| !v.hidden.contains(&l.id));
+    (v.revision, l.collect())
+}
+
 /// Aplica `f` al historial y a la capa activa (préstamos disjuntos).
 fn edit_active<R>(
     app: &mut AppState,

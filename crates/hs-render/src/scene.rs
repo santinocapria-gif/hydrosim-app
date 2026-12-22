@@ -20,6 +20,8 @@ const SAMPLES: u32 = 4;
 const CHUNK: u32 = 128;
 /// Subpasos de partícula por cuadro, como máximo.
 const MAX_SUBSTEPS: f32 = 64.0;
+/// Superficie de pantalla por partícula dibujada.
+const PIXELS_PER_PARTICLE: f32 = 150.0;
 /// Vida de una partícula (segundos reales).
 const PARTICLE_LIFE: f32 = 3.0;
 
@@ -270,7 +272,7 @@ fn pipelines(
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(write),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -427,6 +429,11 @@ impl Scene {
         self.solids = Buffer::new(device, v, wgpu::BufferUsages::VERTEX);
     }
 
+    /// Reparte de nuevo las partículas; hace falta al saltar en el tiempo.
+    pub fn restart_particles(&self, queue: &wgpu::Queue) {
+        self.grid.restart_particles(queue);
+    }
+
     pub fn particles_supported(&self) -> bool {
         self.pipelines.step.is_some()
     }
@@ -509,7 +516,7 @@ impl Scene {
             if particles {
                 pass.set_pipeline(&p.particles);
                 pass.set_vertex_buffer(0, self.grid.particles.slice(..));
-                pass.draw(0..6, 0..PARTICLES);
+                pass.draw(0..6, 0..self.visible_particles(camera, size.1));
             }
         }
         // Con la profundidad en cero, la red se ve a través del terreno.
@@ -529,6 +536,14 @@ impl Scene {
         let px = camera.distance * camera.pixel_size(height);
         let n = (26.0 * px / self.grid.dx).ceil();
         (n as u32).clamp(1, self.grid.nx.max(self.grid.ny))
+    }
+
+    /// Partículas que se dibujan: de lejos, menos, para no tapar el agua.
+    fn visible_particles(&self, camera: &OrbitCamera, height: u32) -> u32 {
+        let px = camera.distance * camera.pixel_size(height);
+        let side = self.grid.dx / px;
+        let area = (self.grid.nx as f32 * side) * (self.grid.ny as f32 * side);
+        ((area * camera.pitch.sin() / PIXELS_PER_PARTICLE) as u32).clamp(64, PARTICLES)
     }
 
     fn globals_for(
@@ -554,7 +569,9 @@ impl Scene {
         let flags =
             u32::from(self.has_grid && s.bed) | u32::from(s.water_color == WaterColor::Speed) << 1;
         Globals {
-            view_proj: cam.view_proj(w as f32 / h as f32).to_cols_array_2d(),
+            view_proj: cam
+                .view_proj_reversed(w as f32 / h as f32)
+                .to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, cam.pixel_size(h)],
             light: [light.x, light.y, light.z, 0.0],
             view: [ex, self.z_range, s.contour_interval.max(0.0), PARTICLE_LIFE],
@@ -631,7 +648,7 @@ impl Target {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,

@@ -31,8 +31,25 @@ impl OrbitCamera {
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let near = (self.distance * 0.001).max(0.05);
-        let far = self.distance * 20.0 + 1000.0;
+        let [near, far] = self.range();
+        self.matrix(aspect, near, far)
+    }
+
+    /// Igual, con la profundidad invertida (1 cerca, 0 lejos): con `f32`
+    /// distingue centímetros de agua sobre el fondo a kilómetros.
+    pub fn view_proj_reversed(&self, aspect: f32) -> Mat4 {
+        let [near, far] = self.range();
+        self.matrix(aspect, far, near)
+    }
+
+    fn range(&self) -> [f32; 2] {
+        [
+            (self.distance * 0.001).max(0.05),
+            self.distance * 20.0 + 1000.0,
+        ]
+    }
+
+    fn matrix(&self, aspect: f32, near: f32, far: f32) -> Mat4 {
         // WebGPU: NDC Z en [0,1], Y hacia arriba (convención DirectX en glam).
         glam::camera::rh::proj::directx::perspective(self.fov_y, aspect.max(1e-3), near, far)
             * glam::camera::rh::view::look_at_mat4(self.eye(), self.target, Vec3::Z)

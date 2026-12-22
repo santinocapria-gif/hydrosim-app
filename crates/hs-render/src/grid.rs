@@ -180,22 +180,6 @@ impl GridLayer {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        // Sólo la semilla: nacen todas en el primer avance.
-        let seeds: Vec<[u32; 8]> = (0..PARTICLES)
-            .map(|k| {
-                [
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    k.wrapping_mul(2_654_435_761) ^ 0x5bd1_e995,
-                    0,
-                ]
-            })
-            .collect();
-        queue.write_buffer(&particles, 0, bytemuck::cast_slice(&seeds));
         let particle_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("particles"),
             layout: layouts[1],
@@ -219,6 +203,31 @@ impl GridLayer {
             particles,
             particle_group,
         }
+        .seeded(queue)
+    }
+
+    fn seeded(self, queue: &wgpu::Queue) -> Self {
+        self.restart_particles(queue);
+        self
+    }
+
+    /// Deja sólo las semillas: nacen todas en el próximo avance.
+    pub fn restart_particles(&self, queue: &wgpu::Queue) {
+        let seeds: Vec<[u32; 8]> = (0..PARTICLES)
+            .map(|k| {
+                [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    k.wrapping_mul(2_654_435_761) ^ 0x5bd1_e995,
+                    0,
+                ]
+            })
+            .collect();
+        queue.write_buffer(&self.particles, 0, bytemuck::cast_slice(&seeds));
     }
 
     /// Deja listos los dos instantes entre los que se dibuja. Al avanzar, el

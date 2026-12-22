@@ -10,10 +10,12 @@
 mod app;
 mod hydro_ui;
 mod network_ui;
+mod playback;
 mod surface_ui;
 mod terrain_ui;
 mod theme;
 mod vector_ui;
+mod view3d;
 mod worker;
 
 fn main() -> eframe::Result<()> {

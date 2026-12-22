@@ -311,7 +311,7 @@ pub fn read_raster(path: &Path) -> HsResult<(Raster, bool)> {
         }
     }
     let r = Raster::new(w, h, geo, crs, data)?;
-    tracing::info!(path = %path.display(), w, h, "raster leído");
+    tracing::debug!(path = %path.display(), w, h, "raster leído");
     Ok((r, nodata.is_some()))
 }
 

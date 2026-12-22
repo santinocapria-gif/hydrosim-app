@@ -19,7 +19,7 @@ use hs_model::surface::{
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer};
 use hs_render::colormap::{WATER, sample};
 use hs_simulation::results::new_run_dir;
-use hs_simulation::{Field, Job, Prepared, Progress, Run, list_runs, prepare};
+use hs_simulation::{Field, Frames, Job, Prepared, Progress, Run, list_runs, prepare};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use uuid::Uuid;
@@ -96,6 +96,7 @@ struct ActiveRun {
     worker: Worker,
     dir: PathBuf,
     name: String,
+    model: SurfaceModel,
     cells: usize,
     progress: Option<Progress>,
     started: std::time::Instant,
@@ -115,14 +116,14 @@ pub(crate) struct SurfaceUi {
     runs: Option<Vec<Run>>,
     shown: usize,
     kind: Kind,
-    frame: usize,
     show_map: bool,
     min_depth: f64,
     map: Option<Map>,
     map_job: Option<(MapKey, Receiver<Result<Map, String>>)>,
     /// Mapa que no se pudo leer: no reintentar en cada cuadro.
     map_failed: Option<MapKey>,
-    tex: Option<(MapKey, f64, TextureHandle)>,
+    /// Clave, tirante mínimo y tope con que se pintó.
+    tex: Option<(MapKey, [f64; 2], TextureHandle)>,
     series: Option<(PathBuf, Vec<String>, Vec<Vec<f64>>)>,
     curve: usize,
     /// Resultados de la red en vez de los de la superficie.
@@ -141,7 +142,6 @@ impl Default for SurfaceUi {
             runs: None,
             shown: 0,
             kind: Kind::MaxDepth,
-            frame: 0,
             show_map: true,
             min_depth: 0.01,
             map: None,
@@ -170,6 +170,31 @@ pub(crate) fn running(app: &AppState) -> bool {
 pub(crate) fn busy(app: &AppState) -> bool {
     let s = &app.surface;
     s.run.is_some() || s.preview_job.is_some() || s.map_job.is_some()
+}
+
+/// Instantes ya guardados de la corrida en marcha.
+pub(crate) fn live_frames(app: &AppState) -> Option<Frames> {
+    let r = app.surface.run.as_ref().filter(|r| !r.cancelled)?;
+    let saved = r.progress.map_or(0, |p| p.saved);
+    (saved > 0).then(|| Frames::live(&r.dir, &r.model, saved))
+}
+
+/// Corrida elegida en Resultados.
+pub(crate) fn chosen_run(app: &AppState) -> Option<&Run> {
+    app.surface.runs.as_ref()?.get(app.surface.shown)
+}
+
+/// Al reproducir, el mapa 2D pasa a uno que cambie con el tiempo.
+pub(crate) fn show_frames(app: &mut AppState) {
+    let s = &mut app.surface;
+    if !s.kind.is_frame() {
+        s.kind = Kind::Depth;
+    }
+}
+
+/// Tirante desde el que se dibuja agua (m).
+pub(crate) fn min_depth(app: &AppState) -> f64 {
+    app.surface.min_depth
 }
 
 /// Corrida elegida en Resultados, si se muestra en la vista 2D.
@@ -257,7 +282,6 @@ fn poll_run(app: &mut AppState) {
                         app.surface.runs = None;
                         app.surface.shown = 0;
                         app.surface.kind = Kind::MaxDepth;
-                        app.surface.frame = 0;
                         app.surface.show_map = true;
                         app.surface.show_mesh = false;
                     }
@@ -310,70 +334,82 @@ fn poll_map(app: &mut AppState, ctx: &egui::Context) {
         app.push_log(Level::Error, format!("No se pudo leer el mapa: {e}"));
         return;
     }
+    if s.kind.is_frame() {
+        frame_map(app);
+        return;
+    }
     let Some(run) = s.runs.as_ref().and_then(|r| r.get(s.shown)) else {
         return;
     };
     if !s.show_map || s.map_job.is_some() {
         return;
     }
-    s.frame = s.frame.min(run.summary.times.len().saturating_sub(1));
-    let frame = if s.kind.is_frame() { s.frame } else { 0 };
-    let key = (run.dir.clone(), s.kind, frame);
+    let key = (run.dir.clone(), s.kind, 0);
     if s.map.as_ref().is_some_and(|m| m.key == key) || s.map_failed.as_ref() == Some(&key) {
         return;
     }
-    // La escala de un campo es la misma en todos los instantes.
-    let top = s
-        .map
-        .as_ref()
-        .filter(|m| m.key.0 == key.0 && m.key.1 == key.1)
-        .map(|m| m.top);
     let (run, k, min_depth) = (run.clone(), key.clone(), s.min_depth);
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(load_map(&run, k, top, min_depth).map_err(|e| e.to_string()));
+        let _ = tx.send(load_map(&run, k, min_depth).map_err(|e| e.to_string()));
     });
     s.map_job = Some((key, rx));
 }
 
-fn load_map(run: &Run, key: MapKey, top: Option<f64>, min_depth: f64) -> hs_core::HsResult<Map> {
-    let (kind, k) = (key.1, key.2);
-    let (value, depth) = match kind {
-        Kind::Depth => (run.load(Field::Depth(k))?, None),
-        Kind::MaxDepth => (run.load(Field::MaxDepth)?, None),
-        Kind::Speed => {
-            let mut v = run.load(Field::VelocityEast(k))?;
-            let n = run.load(Field::VelocityNorth(k))?;
-            for (a, b) in v.data.iter_mut().zip(&n.data) {
-                *a = a.hypot(*b);
-            }
-            (v, Some(run.load(Field::Depth(k))?))
-        }
-        Kind::MaxSpeed => (run.load(Field::MaxSpeed)?, Some(run.load(Field::MaxDepth)?)),
-        Kind::MaxDepthSpeed => (
-            run.load(Field::MaxDepthSpeed)?,
-            Some(run.load(Field::MaxDepth)?),
-        ),
-        Kind::Arrival => (run.load(Field::Arrival)?, Some(run.load(Field::MaxDepth)?)),
+/// Mapa del instante que marca la línea de tiempo. Acá no se interpola.
+fn frame_map(app: &mut AppState) {
+    let s = &mut app.surface;
+    let (Some(v), Some(dir)) = (app.playback.view(), app.playback.directory()) else {
+        return;
     };
-    let mut m = Map {
+    let Some((_, scene)) = app.playback.scene().filter(|_| s.show_map) else {
+        return;
+    };
+    let (k, snapshot) = v.a;
+    let speed = s.kind == Kind::Speed;
+    let top = v.tops[usize::from(speed)];
+    let key = (dir.clone(), s.kind, k);
+    if let Some(m) = s.map.as_mut().filter(|m| m.key == key) {
+        m.top = top;
+        return;
+    }
+    let bed = &scene.bed;
+    if (snapshot.width, snapshot.height) != (bed.width, bed.height) {
+        return;
+    }
+    let raster = |f: &dyn Fn(&[f32; 4]) -> f32| Raster {
+        data: snapshot
+            .cells
+            .iter()
+            .map(|c| if c[0] < 0.0 { f32::NAN } else { f(c) })
+            .collect(),
+        crs: bed.crs.clone(),
+        ..*bed
+    };
+    s.map = Some(Map {
         key,
-        value,
-        depth,
+        value: raster(&|c| if speed { c[1].hypot(c[2]) } else { c[0] }),
+        depth: speed.then(|| raster(&|c| c[0])),
+        top,
+    });
+}
+
+fn load_map(run: &Run, key: MapKey, min_depth: f64) -> hs_core::HsResult<Map> {
+    let field = match key.1 {
+        Kind::MaxDepth | Kind::Depth => Field::MaxDepth,
+        Kind::MaxSpeed | Kind::Speed => Field::MaxSpeed,
+        Kind::MaxDepthSpeed => Field::MaxDepthSpeed,
+        Kind::Arrival => Field::Arrival,
+    };
+    let m = Map {
+        value: run.load(field)?,
+        depth: (field != Field::MaxDepth)
+            .then(|| run.load(Field::MaxDepth))
+            .transpose()?,
+        key,
         top: 0.0,
     };
-    m.top = match top {
-        Some(t) => t,
-        None => {
-            let max = match kind {
-                Kind::Depth => load_map(run, (run.dir.clone(), Kind::MaxDepth, 0), None, min_depth),
-                Kind::Speed => load_map(run, (run.dir.clone(), Kind::MaxSpeed, 0), None, min_depth),
-                _ => return Ok(with_top(m, min_depth)),
-            };
-            max?.top
-        }
-    };
-    Ok(m)
+    Ok(with_top(m, min_depth))
 }
 
 /// Tope = percentil 99 de lo mojado: un pozo aislado no aplasta la escala.
@@ -876,13 +912,14 @@ fn start_run(app: &mut AppState) {
     app.surface.error = None;
     let r = j.and_then(|j| {
         let m = j.surface_model().map_err(|e| e.to_string())?;
-        let (dir, name) = (new_run_dir(&j.root, m), m.name.clone());
+        let (dir, name, model) = (new_run_dir(&j.root, m), m.name.clone(), m.clone());
         let worker = worker::spawn_surface(&j, &dir)
             .map_err(|e| format!("no se pudo iniciar el proceso de cálculo: {e}"))?;
         Ok(ActiveRun {
             worker,
             dir,
             name,
+            model,
             cells: 0,
             progress: None,
             started: std::time::Instant::now(),
@@ -1032,23 +1069,14 @@ pub(crate) fn results(app: &mut AppState, ui: &mut egui::Ui) {
         ui.label("desde");
         unit_drag(ui, &mut s.min_depth, 0.01, " cm de agua", 1000.0, 0.1);
     });
-    let run = &runs[s.shown];
-    let sm = &run.summary;
     if s.kind.is_frame() {
-        ui.horizontal(|ui| {
-            let last = sm.times.len() - 1;
-            s.frame = s.frame.min(last);
-            if ui.button("<").clicked() {
-                s.frame = s.frame.saturating_sub(1);
-            }
-            if ui.button(">").clicked() {
-                s.frame = (s.frame + 1).min(last);
-            }
-            ui.spacing_mut().slider_width = 320.0;
-            ui.add(egui::Slider::new(&mut s.frame, 0..=last).show_value(false));
-            ui.label(format!("{:.1} min", sm.times[s.frame] / MIN));
-        });
+        ui.horizontal_wrapped(|ui| crate::playback::controls(app, ui));
     }
+    let s = &mut app.surface;
+    let Some(run) = s.runs.as_ref().and_then(|r| r.get(s.shown)) else {
+        return;
+    };
+    let sm = &run.summary;
     if let Some(n) = &sm.network {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut s.network_results, false, "Superficie");
@@ -1260,17 +1288,22 @@ pub(crate) fn line_plot(
 // ------------------------------------------------------------- vista 2D
 
 /// Mapa cargado que corresponde mostrar.
-fn visible_map(s: &SurfaceUi) -> Option<&Map> {
-    let run = s.runs.as_ref()?.get(s.shown)?;
+fn visible_map(app: &AppState) -> Option<&Map> {
+    let s = &app.surface;
     let m = s.map.as_ref()?;
+    let dir = if s.kind.is_frame() {
+        app.playback.directory()?
+    } else {
+        &chosen_run(app)?.dir
+    };
     // Mientras carga otro instante se sigue viendo el anterior.
-    (s.show_map && m.key.0 == run.dir && m.key.1 == s.kind).then_some(m)
+    (s.show_map && m.key.0 == *dir && m.key.1 == s.kind).then_some(m)
 }
 
 /// Valor del mapa en la celda bajo el cursor.
 pub(crate) fn value_at(app: &AppState, p: [f64; 2]) -> Option<String> {
     let s = &app.surface;
-    let m = visible_map(s)?;
+    let m = visible_map(app)?;
     let r = &m.value;
     let (c, l) = r.geo.world_to_pixel(p[0], p[1]);
     if c < 0.0 || l < 0.0 || c >= r.width as f64 || l >= r.height as f64 {
@@ -1299,16 +1332,17 @@ pub(crate) fn paint_overlay(
     if active_raster(app).is_none() {
         return;
     }
+    let visible = visible_map(app).is_some();
     let s = &mut app.surface;
-    if let Some(m) = visible_map(s) {
+    if let Some(m) = s.map.as_ref().filter(|_| visible) {
         let stale = s
             .tex
             .as_ref()
-            .is_none_or(|t| t.0 != m.key || t.1 != s.min_depth);
+            .is_none_or(|t| t.0 != m.key || t.1 != [s.min_depth, m.top]);
         let fresh = stale.then(|| {
             let img = map_image(m, s.min_depth);
             let tex = ctx.load_texture("surface_map", img, TextureOptions::NEAREST);
-            (m.key.clone(), s.min_depth, tex)
+            (m.key.clone(), [s.min_depth, m.top], tex)
         });
         let (x0, y0, x1, y1) = m.value.bounds();
         if fresh.is_some() {
@@ -1347,24 +1381,24 @@ fn map_image(m: &Map, min_depth: f64) -> ColorImage {
 }
 
 pub(crate) fn map_visible(app: &AppState) -> bool {
-    visible_map(&app.surface).is_some()
+    visible_map(app).is_some()
 }
 
 /// Escala del mapa mostrado, por encima de la geometría.
 pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::Rect) {
-    let s = &app.surface;
-    let Some(m) = visible_map(s) else { return };
+    let Some(m) = visible_map(app) else { return };
     let (kind, top) = (m.key.1, m.top);
-    let time = s
-        .runs
-        .as_ref()
-        .and_then(|r| r[s.shown].summary.times.get(m.key.2))
-        .filter(|_| kind.is_frame());
+    let time = app.playback.frame_time(m.key.2).filter(|_| kind.is_frame());
     let (name, unit, f) = kind.label();
     let title = match time {
         Some(t) => format!("{name} [{unit}] · {:.1} min", t / MIN),
         None => format!("{name} [{unit}]"),
     };
+    scale(painter, view, title, top * f);
+}
+
+/// Escala de color del agua, de cero a `top`.
+pub(crate) fn scale(painter: &egui::Painter, view: egui::Rect, title: String, top: f64) {
     let font = egui::FontId::proportional(12.0);
     let ink = Color32::from_gray(235);
     let g = painter.layout_no_wrap(title, font.clone(), ink);
@@ -1383,19 +1417,15 @@ pub(crate) fn paint_legend(app: &AppState, painter: &egui::Painter, view: egui::
             Color32::from_rgb(c[0], c[1], c[2]),
         );
     }
-    let digits = if top * f < 10.0 { 2 } else { 0 };
+    let digits = if top < 10.0 { 2 } else { 0 };
     for (t, align, s) in [
         (0.0, egui::Align2::LEFT_TOP, "0".to_string()),
         (
             0.5,
             egui::Align2::CENTER_TOP,
-            format!("{:.digits$}", 0.5 * top * f),
+            format!("{:.digits$}", 0.5 * top),
         ),
-        (
-            1.0,
-            egui::Align2::RIGHT_TOP,
-            format!("≥ {:.digits$}", top * f),
-        ),
+        (1.0, egui::Align2::RIGHT_TOP, format!("≥ {:.digits$}", top)),
     ] {
         let x = bar.left() + t * bar.width();
         painter.text(
