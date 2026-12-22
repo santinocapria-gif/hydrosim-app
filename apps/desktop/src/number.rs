@@ -59,9 +59,11 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 ui.add(drag(&mut v).range(0.001..=1000.0));
             });
+            // No se dibuja nada: egui exige descartar las texturas a mano.
+            out.textures_delta.clear();
         }
         assert_eq!(v, 0.25);
     }

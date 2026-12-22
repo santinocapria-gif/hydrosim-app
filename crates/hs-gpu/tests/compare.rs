@@ -11,8 +11,9 @@ use hs_surface::{Boundary, Order, Params, Solver, SurfaceMaterial, TimeSeries};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Un test a la vez usa la placa, como en la aplicación: una simulación por
-/// proceso. Con varios dispositivos abriéndose y cerrándose a la vez, el
-/// emulador de Windows (WARP) a veces termina el proceso.
+/// proceso. Con los seis a la vez, el proceso se cayó en dos corridas de CI en
+/// Windows (violación de acceso). La causa no está confirmada: repetido 20
+/// veces no volvió a pasar.
 fn one_at_a_time() -> MutexGuard<'static, ()> {
     static CARD: Mutex<()> = Mutex::new(());
     CARD.lock().unwrap_or_else(PoisonError::into_inner)
