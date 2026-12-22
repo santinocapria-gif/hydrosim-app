@@ -4,7 +4,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use hs_model::Project;
 use hs_project::ProjectStore;
-use std::path::PathBuf;
+use hs_simulation::Run;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -75,6 +76,47 @@ enum Cmd {
         #[arg(long)]
         out_dir: Option<PathBuf>,
     },
+    /// Lista las corridas terminadas de un proyecto.
+    Runs { project: PathBuf },
+    /// Informe PDF de una corrida. Incluye las líneas de clase "Sección de
+    /// resultados" del proyecto.
+    Report {
+        /// Carpeta de la corrida (ver `runs`).
+        run: PathBuf,
+        file: PathBuf,
+        /// Otra corrida para comparar.
+        #[arg(long)]
+        compare: Option<PathBuf>,
+        /// Tirante desde el que una celda cuenta como inundada (m).
+        #[arg(long, default_value_t = 0.05)]
+        wet: f64,
+        /// Texto libre para la primera página.
+        #[arg(long, default_value = "")]
+        notes: String,
+    },
+    /// Tablas de una corrida en CSV para planilla (`;` y coma decimal).
+    ExportCsv { run: PathBuf, dir: PathBuf },
+    /// Compara los tirantes máximos de dos corridas: la segunda menos la primera.
+    Compare {
+        first: PathBuf,
+        second: PathBuf,
+        #[arg(long, default_value_t = 0.05)]
+        wet: f64,
+        /// Guarda la diferencia como GeoTIFF.
+        #[arg(long)]
+        map: Option<PathBuf>,
+    },
+    /// Video del mapa de tirantes: `.mp4` (requiere ffmpeg) o una carpeta para
+    /// imágenes PNG.
+    Video {
+        run: PathBuf,
+        out: PathBuf,
+        /// Instantes guardados por segundo de video.
+        #[arg(long, default_value_t = 5.0)]
+        rate: f64,
+        #[arg(long, default_value_t = 0.05)]
+        wet: f64,
+    },
     /// Corre una red SWMM (.inp en CMS) e informa el balance de continuidad.
     Swmm {
         inp: PathBuf,
@@ -101,6 +143,31 @@ fn pick<'a, T>(
     })
 }
 
+/// Modifica y guarda un proyecto. La sesión se cierra también si algo falla: no
+/// hay cambios a medias que recuperar.
+fn modify(root: &Path, change: impl FnOnce(&Path, &mut Project) -> Result<()>) -> Result<()> {
+    let mut o = ProjectStore::open_exclusive(root)?;
+    let done = change(root, &mut o.project).and_then(|()| Ok(o.store.save(&o.project)?));
+    o.store.close()?;
+    done
+}
+
+/// Las secciones del proyecto al que pertenece la corrida; ninguna si la
+/// carpeta de la corrida está suelta.
+fn sections(run: &Run) -> Result<Vec<hs_post::Section>> {
+    let dir = run.dir.canonicalize()?;
+    let Some(root) = dir
+        .ancestors()
+        .nth(3)
+        .filter(|r| r.join("project.sqlite").exists())
+    else {
+        return Ok(Vec::new());
+    };
+    let crs = hs_simulation::load_scene(&run.dir)?.bed.crs;
+    let crs = crs.ok_or_else(|| anyhow::anyhow!("la corrida no tiene CRS"))?;
+    Ok(hs_post::sections(&ProjectStore::read(root)?.vectors, &crs)?)
+}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::New { path, name } => {
@@ -109,8 +176,7 @@ fn main() -> Result<()> {
             store.close()?;
         }
         Cmd::Info { path } => {
-            let o = ProjectStore::open(&path)?;
-            let p = &o.project;
+            let p = &ProjectStore::read(&path)?;
             println!("Nombre:      {}", p.info.name);
             println!("Id:          {}", p.info.id);
             println!(
@@ -170,45 +236,35 @@ fn main() -> Result<()> {
                     m.duration_s
                 );
             }
-            if o.unclean_shutdown {
-                println!("ADVERTENCIA: la última sesión no se cerró correctamente.");
-            }
-            if o.recovery_available {
-                println!("Hay un autoguardado disponible para recuperar (abrir en la aplicación).");
-            }
-            // Sólo lectura: no se toca el autoguardado ni se marca la sesión.
-            if !o.unclean_shutdown {
-                o.store.close()?;
-            }
         }
         Cmd::TerrainImport { project, file, crs } => {
-            let mut o = ProjectStore::open(&project)?;
-            let crs = crs.map(|c| hs_gis::Crs::from_user_input(&c)).transpose()?;
-            let name = file
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or("Terreno".into());
-            let (layer, _) = hs_terrain::import_raster(o.store.root(), &file, &name, crs)?;
-            println!(
-                "Importado: {} ({}×{}, {})",
-                layer.name, layer.width, layer.height, layer.crs_label
-            );
-            for w in &layer.warnings {
-                println!("  ADVERTENCIA: {w}");
-            }
-            if o.project.info.crs.is_none() {
-                o.project.info.crs = layer.crs_wkt.as_ref().and(Some(
-                    layer
-                        .crs_label
-                        .split(" — ")
-                        .next()
-                        .unwrap_or("")
-                        .to_string(),
-                ));
-            }
-            o.project.terrains.push(layer);
-            o.store.save(&o.project)?;
-            o.store.close()?;
+            modify(&project, |root, p| {
+                let crs = crs.map(|c| hs_gis::Crs::from_user_input(&c)).transpose()?;
+                let name = file
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or("Terreno".into());
+                let (layer, _) = hs_terrain::import_raster(root, &file, &name, crs)?;
+                println!(
+                    "Importado: {} ({}×{}, {})",
+                    layer.name, layer.width, layer.height, layer.crs_label
+                );
+                for w in &layer.warnings {
+                    println!("  ADVERTENCIA: {w}");
+                }
+                if p.info.crs.is_none() {
+                    p.info.crs = layer.crs_wkt.as_ref().and(Some(
+                        layer
+                            .crs_label
+                            .split(" — ")
+                            .next()
+                            .unwrap_or("")
+                            .to_string(),
+                    ));
+                }
+                p.terrains.push(layer);
+                Ok(())
+            })?;
         }
         Cmd::CadImport {
             project,
@@ -217,81 +273,78 @@ fn main() -> Result<()> {
             crs,
         } => {
             hs_gis::init();
-            let mut o = ProjectStore::open(&project)?;
-            let def = crs
-                .or(o.project.info.crs.clone())
-                .ok_or_else(|| anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx"))?;
-            let crs = hs_gis::Crs::from_user_input(&def)?;
-            let probe = hs_cad::read_cad(&file, 0.02)?;
-            let unit = hs_cad::insunits_to_meters(probe.insunits).map(|u| u.1);
-            let scale = scale.or(unit).unwrap_or(1.0);
-            let d = hs_cad::read_cad(&file, 0.02 / scale)?;
-            let opts = hs_cad::ImportOptions {
-                scale,
-                layer_classes: d
-                    .layers
-                    .keys()
-                    .map(|k| (k.clone(), Some(hs_cad::guess_class(k))))
-                    .collect(),
-            };
-            let name = file
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or("CAD".into());
-            let mut layer = hs_cad::to_vector_layer(&d, &name, crs.label(), crs.wkt.clone(), &opts);
-            layer.source_path = Some(file.display().to_string());
-            layer.source_copy = Some(hs_cad::store_source(
-                o.store.root(),
-                &layer.id.to_string(),
-                &file,
-            )?);
-            for r in &layer.import_report {
-                println!("  {r}");
-            }
-            for (k, c) in &opts.layer_classes {
-                if let Some(c) = c {
-                    println!("  capa {k} → {}", c.label());
+            modify(&project, |root, p| {
+                let def = crs.or(p.info.crs.clone()).ok_or_else(|| {
+                    anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx")
+                })?;
+                let crs = hs_gis::Crs::from_user_input(&def)?;
+                let probe = hs_cad::read_cad(&file, 0.02)?;
+                let unit = hs_cad::insunits_to_meters(probe.insunits).map(|u| u.1);
+                let scale = scale.or(unit).unwrap_or(1.0);
+                let d = hs_cad::read_cad(&file, 0.02 / scale)?;
+                let opts = hs_cad::ImportOptions {
+                    scale,
+                    layer_classes: d
+                        .layers
+                        .keys()
+                        .map(|k| (k.clone(), Some(hs_cad::guess_class(k))))
+                        .collect(),
+                };
+                let name = file
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or("CAD".into());
+                let mut layer =
+                    hs_cad::to_vector_layer(&d, &name, crs.label(), crs.wkt.clone(), &opts);
+                layer.source_path = Some(file.display().to_string());
+                layer.source_copy = Some(hs_cad::store_source(root, &layer.id.to_string(), &file)?);
+                for r in &layer.import_report {
+                    println!("  {r}");
                 }
-            }
-            if o.project.info.crs.is_none() {
-                o.project.info.crs = Some(def);
-            }
-            o.project.vectors.push(layer);
-            o.store.save(&o.project)?;
-            o.store.close()?;
+                for (k, c) in &opts.layer_classes {
+                    if let Some(c) = c {
+                        println!("  capa {k} → {}", c.label());
+                    }
+                }
+                if p.info.crs.is_none() {
+                    p.info.crs = Some(def);
+                }
+                p.vectors.push(layer);
+                Ok(())
+            })?;
         }
         Cmd::NetworkImport { project, file, crs } => {
             hs_gis::init();
-            let mut o = ProjectStore::open(&project)?;
-            let def = crs
-                .or(o.project.info.crs.clone())
-                .ok_or_else(|| anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx"))?;
-            let crs = hs_gis::Crs::from_user_input(&def)?;
-            let name = file
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or("Red".into());
-            let text = hs_network::inp::read_text(&file)?;
-            let n = hs_network::inp::read(&text, &name, crs.label(), crs.wkt.clone())?;
-            println!(
-                "Importada: {} ({} nodos, {} enlaces, {} sumideros)",
-                n.name,
-                n.nodes.len(),
-                n.links.len(),
-                n.inlets.len()
-            );
-            for r in &n.import_report {
-                println!("  {r}");
-            }
-            if let Err(e) = n.validate_to_run() {
-                println!("  ADVERTENCIA: todavía no se puede correr: {e}");
-            }
-            if o.project.info.crs.is_none() {
-                o.project.info.crs = Some(def);
-            }
-            o.project.networks.push(n);
-            o.store.save(&o.project)?;
-            o.store.close()?;
+            modify(&project, |_, p| {
+                let def = crs.or(p.info.crs.clone()).ok_or_else(|| {
+                    anyhow::anyhow!("el proyecto no tiene CRS: usá --crs EPSG:xxxx")
+                })?;
+                let crs = hs_gis::Crs::from_user_input(&def)?;
+                let name = file
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or("Red".into());
+                let text = hs_network::inp::read_text(&file)?;
+                let n = hs_network::inp::read(&text, &name, crs.label(), crs.wkt.clone())?;
+                println!(
+                    "Importada: {} ({} nodos, {} enlaces, {} sumideros)",
+                    n.name,
+                    n.nodes.len(),
+                    n.links.len(),
+                    n.inlets.len()
+                );
+                for r in &n.import_report {
+                    println!("  {r}");
+                }
+                if let Err(e) = n.validate_to_run() {
+                    println!("  ADVERTENCIA: todavía no se puede correr: {e}");
+                }
+                if p.info.crs.is_none() {
+                    p.info.crs = Some(def);
+                }
+                p.networks.push(n);
+                Ok(())
+            })?;
         }
         Cmd::NetworkExport {
             project,
@@ -299,9 +352,7 @@ fn main() -> Result<()> {
             network,
             hours,
         } => {
-            let o = ProjectStore::open(&project)?;
-            let p = o.project;
-            o.store.close()?;
+            let p = ProjectStore::read(&project)?;
             let n = pick(&p.networks, network.as_deref(), |n| &n.name, "--network")?;
             std::fs::write(
                 &file,
@@ -317,9 +368,7 @@ fn main() -> Result<()> {
             model,
             out_dir,
         } => {
-            let o = ProjectStore::open(&project)?;
-            let (p, root) = (o.project, o.store.root().to_path_buf());
-            o.store.close()?;
+            let (p, root) = (ProjectStore::read(&project)?, project);
             let m = pick(&p.surface_models, model.as_deref(), |m| &m.name, "--model")?;
             let dir = out_dir.unwrap_or_else(|| hs_simulation::results::new_run_dir(&root, m));
             let job = hs_simulation::Job::new(root, &p, m.id)?;
@@ -376,6 +425,78 @@ fn main() -> Result<()> {
                 println!("ADVERTENCIA: {w}");
             }
             println!("Resultados: {}", dir.display());
+        }
+        Cmd::Runs { project } => {
+            for r in hs_simulation::list_runs(&project) {
+                println!(
+                    "{} — {} — tirante máximo {:.2} m",
+                    r.dir.display(),
+                    r.summary.finished_utc.format("%Y-%m-%d %H:%M UTC"),
+                    r.summary.max_depth
+                );
+            }
+        }
+        Cmd::Report {
+            run,
+            file,
+            compare,
+            wet,
+            notes,
+        } => {
+            hs_gis::init();
+            let run = Run::open(&run)?;
+            let other = compare.map(|c| Run::open(&c)).transpose()?;
+            let o = hs_report::Options {
+                wet,
+                sections: &sections(&run)?,
+                compare: other.as_ref(),
+                notes,
+            };
+            std::fs::write(&file, hs_report::pdf(&run, &o)?)?;
+            println!("Informe: {}", file.display());
+        }
+        Cmd::ExportCsv { run, dir } => {
+            hs_gis::init();
+            let run = Run::open(&run)?;
+            for f in hs_post::csv::export_run(&run, &sections(&run)?, &dir)? {
+                println!("{}", f.display());
+            }
+        }
+        Cmd::Compare {
+            first,
+            second,
+            wet,
+            map,
+        } => {
+            hs_gis::init();
+            let c = hs_post::compare(&Run::open(&first)?, &Run::open(&second)?, wet)?;
+            println!("Con agua: {:.0} m² y {:.0} m²", c.wet[0], c.wet[1]);
+            println!("Sube en {:.0} m², hasta {:.3} m", c.deeper, c.most);
+            println!("Baja en {:.0} m², hasta {:.3} m", c.shallower, -c.least);
+            println!(
+                "Con agua sólo en la segunda {:.0} m²; sólo en la primera {:.0} m²",
+                c.newly_wet, c.newly_dry
+            );
+            if c.resampled {
+                println!("Las mallas no coinciden: comparación por posición.");
+            }
+            if c.outside > 0.0 {
+                println!("{:.0} m² sin correspondencia en la segunda", c.outside);
+            }
+            if let Some(m) = map {
+                hs_gis::write_geotiff(&m, &c.difference)?;
+                println!("Diferencia: {}", m.display());
+            }
+        }
+        Cmd::Video {
+            run,
+            out,
+            rate,
+            wet,
+        } => {
+            hs_gis::init();
+            hs_report::video::depth_map(&Run::open(&run)?, &out, wet, rate, |_, _| true)?;
+            println!("Video: {}", out.display());
         }
         Cmd::Swmm { inp, out_dir } => {
             std::fs::create_dir_all(&out_dir)?;
