@@ -9,6 +9,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use eframe::egui_wgpu;
 use hs_gis::Raster;
+use hs_model::hydrology::MM_H;
 use hs_model::network::{LinkKind, Network, NodeKind};
 use hs_model::vector::{FeatureClass, Geometry, VectorLayer, Vertex as Point};
 use hs_render::{
@@ -57,6 +58,10 @@ pub(crate) struct View3d {
     /// Último error informado: no repetirlo en cada cuadro.
     error: Option<String>,
     recording: Option<Recording>,
+    /// Mostrar la lluvia de la tormenta.
+    rain: bool,
+    /// Hora del último cuadro, para el reloj de las animaciones (s).
+    drawn_at: f64,
 }
 
 /// Tamaño de los videos (píxeles).
@@ -72,6 +77,8 @@ struct Recording {
     total: usize,
     style: Style,
     camera: OrbitCamera,
+    /// Cuadros por segundo.
+    rate: f64,
     /// Cuadro sin rotular, texto y escala. `None` al terminar de mandar.
     frames: Option<SyncSender<Shot>>,
     result: Receiver<Result<(), String>>,
@@ -92,7 +99,7 @@ impl Default for View3d {
             tex: None,
             camera: OrbitCamera::framing(100.0),
             style: Style {
-                particles: true,
+                water_color: WaterColor::Real,
                 ..Style::default()
             },
             grid: None,
@@ -102,6 +109,8 @@ impl Default for View3d {
             levels: None,
             error: None,
             recording: None,
+            rain: true,
+            drawn_at: 0.0,
         }
     }
 }
@@ -114,6 +123,7 @@ impl View3d {
             tex: self.tex,
             style: self.style,
             building_height: self.building_height,
+            rain: self.rain,
             ..Self::default()
         };
     }
@@ -329,8 +339,24 @@ fn network_rods(
     out
 }
 
+/// Agua o lluvia que se mueven solas en este cuadro.
+fn animated(s: &Style, water: bool) -> bool {
+    s.rain > 0.0 || water && s.water && s.water_color == WaterColor::Real
+}
+
+/// Tiempo y, si llueve o va a llover, la intensidad de la tormenta.
+fn weather(time: f64, rain: Option<[f64; 2]>) -> String {
+    let mut text = format!("{:.1} min", time / 60.0);
+    if let Some(r) = rain {
+        let [now, peak] = r.map(|i| i / MM_H);
+        text += &format!(" · Lluvia {now:.0} mm/h (pico {peak:.0})");
+    }
+    text
+}
+
 fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
     let run = app.playback.scene().is_some();
+    let storm = app.playback.rain().is_some();
     let v = &mut app.view3d;
     let s = &mut v.style;
     ui.horizontal_wrapped(|ui| {
@@ -370,6 +396,10 @@ fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
         ui.checkbox(&mut s.water, "Agua");
         ui.add_enabled_ui(s.water, |ui| {
             ui.horizontal(|ui| {
+                ui.selectable_value(&mut s.water_color, WaterColor::Real, "Real")
+                    .on_hover_text(
+                        "Agua corriendo en la dirección calculada, más rápido donde hay más velocidad. Es un efecto visual: para leer valores usá Tirante o Velocidad.",
+                    );
                 ui.selectable_value(&mut s.water_color, WaterColor::Depth, "Tirante");
                 ui.selectable_value(&mut s.water_color, WaterColor::Speed, "Velocidad");
                 ui.spacing_mut().slider_width = 70.0;
@@ -382,6 +412,11 @@ fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
                 );
             });
         });
+        ui.add_enabled(storm, egui::Checkbox::new(&mut v.rain, "Lluvia"))
+            .on_hover_text(
+                "Más o menos intensa según la tormenta de la corrida; la más fuerte es la del pico. Es un efecto visual.",
+            )
+            .on_disabled_hover_text("La corrida no tiene lluvia.");
         ui.separator();
         ui.checkbox(&mut s.bed, "Fondo del modelo").on_hover_text(
             "Cota por celda que usa el cálculo. Sin tildar se ve el terreno importado.",
@@ -510,9 +545,13 @@ fn sync(app: &mut AppState, rs: &egui_wgpu::RenderState, id: Uuid, terrain: &Arc
         })
     });
     let view = app.playback.view();
+    let rain = app.playback.rain();
     let min_depth = crate::surface_ui::min_depth(app);
 
     let v = &mut app.view3d;
+    v.style.rain = rain
+        .filter(|_| v.rain)
+        .map_or(0.0, |[now, peak]| (now / peak) as f32);
     let Some(scene) = &mut v.scene else { return };
     if let Some((key, lines, solids, network)) = update {
         scene.set_rods(device, Overlay::Lines, &lines);
@@ -608,6 +647,7 @@ pub(crate) fn start_recording(app: &mut AppState, path: std::path::PathBuf, rate
             ..v.style
         },
         camera: v.camera,
+        rate,
         frames: Some(tx),
         result,
     });
@@ -668,6 +708,7 @@ pub(crate) fn record(app: &mut AppState, ctx: &egui::Context, rs: Option<&egui_w
     }
     sync(app, rs, id, &terrain);
     let time = app.playback.frame_time(k).unwrap_or(0.0);
+    let rain = app.playback.rain();
     let v = &mut app.view3d;
     let (Some(scene), Some(r)) = (&mut v.scene, &mut v.recording) else {
         return;
@@ -678,6 +719,8 @@ pub(crate) fn record(app: &mut AppState, ctx: &egui::Context, rs: Option<&egui_w
         speed_top: v.style.speed_top,
         water_top: v.style.water_top,
         min_depth: v.style.min_depth,
+        rain: v.style.rain,
+        clock: (k as f64 / r.rate) as f32,
         ..r.style
     };
     scene.render(&rs.device, &rs.queue, VIDEO, &r.camera, &style, [0.0; 2]);
@@ -685,11 +728,18 @@ pub(crate) fn record(app: &mut AppState, ctx: &egui::Context, rs: Option<&egui_w
         .read_pixels(&rs.device, &rs.queue)
         .map(|(_, rgba)| Shot {
             rgba,
-            text: hs_report::video::clock(time),
-            legend: style.water.then(|| Legend {
+            text: match rain.filter(|_| style.rain > 0.0) {
+                Some([now, _]) => format!(
+                    "{} · Lluvia {:.0} mm/h",
+                    hs_report::video::clock(time),
+                    now / MM_H
+                ),
+                None => hs_report::video::clock(time),
+            },
+            legend: (style.water && style.water_color != WaterColor::Real).then(|| Legend {
                 title: match style.water_color {
-                    WaterColor::Depth => "Tirante [m]".into(),
                     WaterColor::Speed => "Velocidad [m/s]".into(),
+                    _ => "Tirante [m]".into(),
                 },
                 top: style.water_top as f64,
                 color: |t| hs_render::colormap::sample(&hs_render::colormap::WATER, t),
@@ -738,6 +788,7 @@ pub(crate) fn view(app: &mut AppState, ui: &mut egui::Ui, rs: Option<&egui_wgpu:
     toolbar(app, ui);
     sync(app, rs, id, &terrain);
 
+    let running = crate::surface_ui::running(app);
     let v = &mut app.view3d;
     let (Some(mesh), Some(scene)) = (&v.mesh, &mut v.scene) else {
         return;
@@ -767,6 +818,16 @@ pub(crate) fn view(app: &mut AppState, ui: &mut egui::Ui, rs: Option<&egui_wgpu:
     }
     if app.playback.jumped {
         scene.restart_particles(&rs.queue);
+    }
+    // El agua y la lluvia se mueven también en pausa, a 30 cuadros por segundo.
+    // Mientras se calcula una corrida no: le quitaría la placa.
+    let now = ui.input(|i| i.time);
+    let real = (now - v.drawn_at).clamp(0.0, 0.1);
+    v.drawn_at = now;
+    v.style.clock = ((v.style.clock as f64 + real) % 3600.0) as f32;
+    if animated(&v.style, scene.has_grid()) && !running {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
     }
     // En vivo no hay reproducción: los trazadores quedarían quietos.
     let style = Style {
@@ -847,15 +908,30 @@ pub(crate) fn view(app: &mut AppState, ui: &mut egui::Ui, rs: Option<&egui_wgpu:
         app.playback.ask([x, y]);
     }
     if style.water
+        && style.water_color != WaterColor::Real
         && let Some(w) = app.playback.view()
     {
         let time = app.playback.time / 60.0;
         let title = match style.water_color {
-            WaterColor::Depth => format!("Tirante [m] · {time:.1} min"),
             WaterColor::Speed => format!("Velocidad [m/s] · {time:.1} min"),
+            _ => format!("Tirante [m] · {time:.1} min"),
         };
         let speed = usize::from(style.water_color == WaterColor::Speed);
         crate::surface_ui::scale(&painter, rect, title, w.tops[speed]);
+    }
+    if app.playback.scene().is_some() {
+        let text = weather(app.playback.time, app.playback.rain());
+        let font = egui::FontId::proportional(13.0);
+        let g = painter.layout_no_wrap(text, font, Color32::from_gray(235));
+        // A la izquierda, salvo que ahí esté la referencia de la red.
+        let at = if network {
+            rect.center_top() + Vec2::new(-0.5 * g.size().x, 14.0)
+        } else {
+            rect.left_top() + Vec2::splat(14.0)
+        };
+        let bg = egui::Rect::from_min_size(at, g.size()).expand(6.0);
+        painter.rect_filled(bg, 2.0, Color32::from_black_alpha(170));
+        painter.galley(at, g, Color32::WHITE);
     }
     if network {
         let title = format!("Red a los {:.1} min", app.playback.time / 60.0);

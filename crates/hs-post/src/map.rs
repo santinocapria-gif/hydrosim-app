@@ -432,6 +432,7 @@ mod tests {
             bed: Raster::new(n, 2, g, None, bed).unwrap(),
             buildings: vec![],
             network: None,
+            rain: None,
         };
         let mut class = vec![None; 2 * n];
         class[n + 5] = Some(4);

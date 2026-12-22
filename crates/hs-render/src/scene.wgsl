@@ -1,6 +1,6 @@
 // Escena 3D: terreno, fondo del modelo, agua, vectores, partículas, tubos,
-// líneas y edificios. Sólo lee resultados: el agua se dibuja únicamente en las
-// celdas con tirante ≥ `water.x`.
+// líneas, edificios y lluvia. Sólo lee resultados: el agua se dibuja únicamente
+// en las celdas con tirante ≥ `water.x`.
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -8,9 +8,11 @@ struct Globals {
     light: vec4<f32>,
     view: vec4<f32>,      // exageración, rango de cotas, equidistancia, largo de vida
     grid: vec4<f32>,      // x0, y0 (esquina noroeste, local), celda, velocidad tope
-    cells: vec4<u32>,     // nx, ny, paso de vectores, bits (1 = fondo, 2 = color por velocidad)
+    cells: vec4<u32>,     // nx, ny, paso de vectores, bits (1 = fondo, 2 = color por velocidad, 4 = aspecto real)
     water: vec4<f32>,     // tirante mínimo, tope de escala, opacidad, posición entre instantes
     motion: vec4<f32>,    // segundos simulados por subpaso, segundos reales, subpasos, -
+    fx: vec4<f32>,        // reloj de animación (s), lluvia de 0 a 1, lado de la caja de lluvia, -
+    rain_box: vec4<f32>,  // centro de la caja de lluvia (con exageración), -
     water_stops: array<vec4<f32>, 7>,
     ground_stops: array<vec4<f32>, 5>,
 };
@@ -294,12 +296,181 @@ fn water_color(v: f32) -> vec3<f32> {
 fn water_fs(i: CellOut) -> @location(0) vec4<f32> {
     let s = state_at(i.cell);
     if (!wet(s)) { discard; }
+    if ((g.cells.w & 4u) != 0u) { return real_water(i.pos, normalize(i.normal)); }
     var v = s.x;
     if ((g.cells.w & 2u) != 0u) { v = length(s.yz); }
     // Relieve tenue: el color tiene que poder leerse contra la escala.
     let diff = dot(normalize(i.normal), g.light.xyz) / g.light.z;
     let shade = clamp(1.0 + 0.6 * (diff - 1.0), 0.75, 1.15);
     return vec4<f32>(min(water_color(v) * shade, vec3<f32>(1.0)), g.water.z);
+}
+
+// ------------------------------------------------------ agua de aspecto real
+// Efecto visual. Las ondas corren en la dirección del agua y más rápido donde
+// la velocidad calculada es mayor, pero su tamaño se adapta a la distancia
+// para que se vean: ni la forma ni la rapidez son una medida.
+
+fn hash(v: vec3<i32>) -> vec3<f32> {
+    var u = vec3<u32>(v) * 1664525u + 1013904223u;
+    u.x += u.y * u.z; u.y += u.z * u.x; u.z += u.x * u.y;
+    u ^= u >> vec3<u32>(16u);
+    u.x += u.y * u.z; u.y += u.z * u.x; u.z += u.x * u.y;
+    return vec3<f32>(u >> vec3<u32>(8u)) / 16777216.0;
+}
+
+// Ruido suave de 0 a 1 y su gradiente.
+fn noise(p: vec2<f32>, layer: i32) -> vec3<f32> {
+    let c = floor(p);
+    let f = p - c;
+    let k = vec2<i32>(c);
+    let a = hash(vec3<i32>(k, layer)).x;
+    let b = hash(vec3<i32>(k + vec2<i32>(1, 0), layer)).x;
+    let d = hash(vec3<i32>(k + vec2<i32>(0, 1), layer)).x;
+    let e = hash(vec3<i32>(k + vec2<i32>(1, 1), layer)).x;
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let m = a - b - d + e;
+    return vec3<f32>(
+        a + (b - a) * u.x + (d - a) * u.y + m * u.x * u.y,
+        du * (vec2<f32>(b - a, d - a) + m * u.yx),
+    );
+}
+
+const FLOW_PERIOD = 1.6;
+
+// Ondas alargadas en la dirección del agua, de `size` metros. Dos copias que
+// se arrastran y se relevan: el dibujo corre sin deformarse con el tiempo.
+fn streaks(xy: vec2<f32>, dir: vec2<f32>, rate: f32, size: f32, layer: i32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let p = xy / size;
+    for (var k = 0; k < 2; k++) {
+        let c = g.fx.x / FLOW_PERIOD + 0.5 * f32(k);
+        let f = fract(c);
+        let weight = 1.0 - abs(2.0 * f - 1.0);
+        // Cada relevo usa otro dibujo: no se nota la repetición.
+        let q = p - dir * rate * FLOW_PERIOD * (f - 0.5) + vec2<f32>(17.3, 9.1) * f32(k);
+        let l = layer * 1024 + (i32(floor(c)) % 512) * 2 + k;
+        for (var j = -1; j <= 1; j++) {
+            sum += noise(q + dir * f32(j) * 0.8, l) * weight / 3.0;
+        }
+    }
+    return sum;
+}
+
+// Anillos de las gotas al caer sobre el agua: pendiente que agregan.
+fn drops(xy: vec2<f32>, size: f32, rain: f32) -> vec2<f32> {
+    var sum = vec2<f32>(0.0);
+    for (var k = 0; k < 2; k++) {
+        let p = xy / size + 0.5 * f32(k);
+        let c = vec2<i32>(floor(p));
+        let t = g.fx.x * 1.5 + hash(vec3<i32>(c, 70 + k)).x;
+        let h = hash(vec3<i32>(c, 100 + k + 2 * (i32(floor(t)) % 4096)));
+        if (h.z > rain) { continue; }
+        let to = fract(p) - 0.5 - (h.xy - 0.5) * 0.3;
+        let d = length(to);
+        let age = fract(t);
+        let x = (d - 0.34 * age) / 0.05;
+        sum += to / max(d, 1e-3) * x * exp(-x * x) * (1.0 - age);
+    }
+    return sum;
+}
+
+fn sky(up: f32) -> vec3<f32> {
+    let c = mix(vec3<f32>(0.78, 0.85, 0.90), vec3<f32>(0.32, 0.52, 0.74), sqrt(clamp(up, 0.0, 1.0)));
+    return mix(c, vec3<f32>(0.50, 0.55, 0.60), 0.7 * g.fx.y);
+}
+
+fn real_water(pos: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    // Tirante, velocidad y parte mojada, bilineales entre centros de celda.
+    let q = vec2<f32>(pos.x - g.grid.x, g.grid.y - pos.y) / g.grid.z - 0.5;
+    let c = floor(q);
+    let f = q - c;
+    var sum = vec3<f32>(0.0);
+    var on = 0.0;
+    var domain = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let d = vec2<i32>(k & 1, k >> 1);
+        let s = state_at(vec2<i32>(c) + d);
+        let t = mix(1.0 - f, f, vec2<f32>(d));
+        let w = t.x * t.y;
+        // Un edificio o el borde del modelo no son una orilla.
+        if (s.x >= 0.0) { domain += w; }
+        if (wet(s)) { sum += s * w; on += w; }
+    }
+    let s = sum / max(on, 1e-6);
+    // La orilla se desvanece dentro de la última celda mojada, nunca afuera.
+    let shore = smoothstep(0.5, 0.95, on / max(domain, 1e-6))
+        * mix(0.6, 1.0, smoothstep(1.0, 2.5, s.x / g.water.x));
+
+    let speed = length(s.yz);
+    let fast = clamp(speed / g.grid.w, 0.0, 1.0);
+    let dir = s.yz / max(speed, 1e-6);
+    let rate = 1.7 * sqrt(fast) * smoothstep(0.0, MIN_SPEED, speed);
+    // Tamaño de onda según la distancia, sin saltos entre uno y el siguiente.
+    let eye = g.eye.xyz - exag(pos);
+    let px = length(eye) * g.eye.w;
+    let level = log2(max(12.0 * px, 0.25));
+    let low = floor(level);
+    let wave = mix(
+        streaks(pos.xy, dir, rate, exp2(low), i32(low) + 8),
+        streaks(pos.xy, dir, rate, exp2(low + 1.0), i32(low) + 9),
+        level - low,
+    );
+
+    let size = exp2(ceil(log2(max(16.0 * px, 0.2))));
+    let ripple = drops(pos.xy, size, g.fx.y) * 0.8 * step(0.001, g.fx.y)
+        * (1.0 - smoothstep(4.0, 16.0, size));
+    let n = normalize(normal + vec3<f32>(-wave.yz * mix(0.10, 0.30, fast) - ripple, 0.0));
+    let view = normalize(eye);
+    let facing = max(dot(n, view), 0.0);
+    let fresnel = 0.03 + 0.97 * pow(1.0 - facing, 5.0);
+    let mirror = reflect(-view, n);
+    let sun = pow(max(dot(mirror, g.light.xyz), 0.0), 180.0) * 0.9 * (1.0 - 0.8 * g.fx.y);
+
+    // Más hondo: más oscuro y menos transparente.
+    let deep = 1.0 - exp(-2.5 * s.x / max(g.water.y, 1e-3));
+    let light = 0.65 + 0.35 * max(dot(n, g.light.xyz), 0.0) / g.light.z;
+    let body = mix(vec3<f32>(0.22, 0.47, 0.56), vec3<f32>(0.02, 0.15, 0.28), deep) * light;
+    let foam = smoothstep(0.51, 0.80, wave.x) * mix(0.32, 0.80, fast) * step(MIN_SPEED, speed);
+    var col = mix(body, sky(mirror.z), fresnel) + sun;
+    col = mix(col, vec3<f32>(0.90, 0.95, 0.97), foam);
+    let alpha = max(mix(0.48, 0.95, deep), max(max(fresnel, foam), min(sun, 1.0)));
+    return vec4<f32>(min(col, vec3<f32>(1.0)), alpha * shore * g.water.z);
+}
+
+// ------------------------------------------------------------------- lluvia
+// Efecto visual: la cantidad de gotas sigue a la intensidad de la tormenta. No
+// son gotas a escala, no mojan ni intervienen en el cálculo.
+
+@vertex
+fn rain_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) k: u32) -> FlatOut {
+    var o: FlatOut;
+    let h = hash(vec3<i32>(i32(k), 11, 5));
+    let j = hash(vec3<i32>(i32(k), 23, 7));
+    let side = g.fx.z;
+    let fall = vec3<f32>(0.10, 0.05, -1.0);
+    // Al mover la cámara las gotas quedan en su lugar y la caja las recicla.
+    let at = h + fall * g.fx.x * (1.0 + 0.4 * j.x) - g.rain_box.xyz / side;
+    let head = g.rain_box.xyz + (fract(at) - 0.5) * side;
+    let tail = head - fall * side * (0.012 + 0.022 * g.fx.y) * (0.7 + 0.6 * j.y);
+    let end = array<u32, 6>(0u, 0u, 1u, 0u, 1u, 1u)[v];
+    let edge = array<f32, 6>(-1.0, 1.0, 1.0, -1.0, 1.0, -1.0)[v];
+    let p = select(head, tail, end == 1u);
+    let d = distance(g.eye.xyz, head);
+    let near = d / side;
+    let n = normalize(cross(tail - head, g.eye.xyz - p) + vec3<f32>(1e-9, 0.0, 0.0));
+    let px = pixel_at(p) * clamp(0.35 / near, 0.5, 1.3);
+    o.clip = project(p + n * edge * px);
+    let fade = smoothstep(0.04, 0.15, near) * (0.28 + 0.24 * g.fx.y);
+    o.color = vec4<f32>(0.80, 0.87, 0.94, select(1.0, 0.1, end == 1u) * fade);
+    return o;
+}
+
+// Velo gris de un aguacero, sobre toda la imagen.
+@vertex
+fn veil_vs(@builtin(vertex_index) v: u32) -> FlatOut {
+    let p = vec2<f32>(f32(v & 1u), f32(v >> 1u)) * 4.0 - 1.0;
+    return FlatOut(vec4<f32>(p, 1.0, 1.0), vec4<f32>(0.52, 0.57, 0.62, 0.20 * g.fx.y));
 }
 
 // ----------------------------------------------------------------- vectores

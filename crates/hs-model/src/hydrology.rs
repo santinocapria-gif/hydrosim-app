@@ -183,6 +183,17 @@ impl Hyetograph {
             .sum()
     }
 
+    /// Intensidad en un instante (m/s). En un borde vale la del intervalo que
+    /// empieza; fuera de la tormenta, cero.
+    pub fn intensity_at(&self, t: f64) -> f64 {
+        self.edges_s
+            .partition_point(|e| *e <= t)
+            .checked_sub(1)
+            .and_then(|k| self.intensity_m_s.get(k))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
     pub fn total_depth_m(&self) -> f64 {
         self.edges_s
             .windows(2)
@@ -252,5 +263,20 @@ impl Subcatchment {
             (s - 1.0).abs() < 1e-6,
             "las fracciones de cobertura deben sumar 100 %",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intensity_at_each_moment() {
+        let h = Hyetograph::new(vec![60.0, 120.0, 180.0], vec![1.0, 3.0]).unwrap();
+        let at = [0.0, 60.0, 119.0, 120.0, 179.0, 180.0, 500.0];
+        assert_eq!(
+            at.map(|t| h.intensity_at(t)),
+            [0.0, 1.0, 1.0, 3.0, 3.0, 0.0, 0.0]
+        );
     }
 }

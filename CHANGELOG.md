@@ -1,5 +1,14 @@
 # Changelog
 
+## [Sin publicar] — Lluvia y agua en la Vista 3D
+### Agregado
+- Lluvia visual en la Vista 3D: más o menos intensa según la tormenta de la corrida, con el máximo en el pico. Se muestra la intensidad del instante en mm/h.
+- Agua de aspecto real («Real», junto a Tirante y Velocidad): corre en la dirección calculada y más rápido donde hay más velocidad, con reflejos, transparencia según el tirante y anillos de las gotas. También se mueve en pausa.
+- El video de la Vista 3D incluye la lluvia y el agua animada.
+
+### Cambiado
+- La Vista 3D arranca con el agua «Real» y sin partículas. Es un efecto visual: para leer valores están Tirante y Velocidad.
+
 ## [Sin publicar] — Fase 9: Optimización
 ### Agregado
 - Cálculo en la placa de video. La app no lo supone: «Probar la placa de video» lo compara con la CPU en esa computadora y sólo lo habilita si es al menos 5 veces más rápido y da lo mismo. `hydrosim gpu` hace la prueba sin interfaz.
