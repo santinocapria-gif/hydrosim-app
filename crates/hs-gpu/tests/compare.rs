@@ -317,6 +317,7 @@ fn measures_this_computer() {
 /// `hs-hydrology`). Todo queda retenido: sólo intervienen lluvia y suelo.
 #[test]
 fn infiltration_agrees_with_the_cpu() {
+    let _card = one_at_a_time();
     let day = 86_400.0;
     let horton =
         |f0: f64, fmin: f64, k: f64, days: f64, max: Option<f64>| InfiltrationModel::Horton {
