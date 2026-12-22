@@ -57,14 +57,14 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Hallazgo**: los códigos EPSG de POSGAR 94 (22181–22187) y POSGAR 98 (22171–22177) estaban invertidos en la investigación inicial; ahora los verifica un test contra `proj.db`.
 
 ## ADR-010 CAD: acadrust (MPL-2.0) con ODA File Converter como plan B
-- **Pendiente [I]**: probar con DWG reales del usuario en Fase 2.
+- **Probado** con un DWG real de AutoCAD (AC1032, 7 MB). Está en coordenadas locales: no hay georreferenciación de planos.
 
 ## ADR-011 Persistencia: carpeta-paquete con SQLite + GeoTIFF + Zarr
 - **Razones**: transacciones atómicas, migraciones versionadas, resultados chunked comprimidos sin cargar todo en RAM.
 - **Serialización**: serde; JSON/TOML para bibliotecas editables; `postcard` para IPC y checkpoints.
 
 ## ADR-012 Procesos: GUI + worker + CLI
-- **Razones**: aislamiento de fallos, SWMM de instancia única, escenarios en paralelo, ejecución headless para validación.
+- **Razones**: aislamiento de fallos, SWMM de instancia única, corridas en paralelo, ejecución headless para validación.
 
 ## ADR-013 Informes y exportación
 - PDF con Typst (lib), gráficos propios en SVG, CSV nativo, MP4 con ffmpeg externo.

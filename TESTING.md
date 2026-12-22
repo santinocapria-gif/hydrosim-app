@@ -12,7 +12,7 @@ Los tests de SWMM se serializan con un mutex: el motor admite una instancia por 
 | Área | Tests | Qué garantizan |
 |---|---|---|
 | `hs-core::mass` | suma compensada, balance cerrado, detección de creación de masa, rechazo de volúmenes negativos | El libro de balance no introduce error propio |
-| `hs-model` | validación de nombre y escenarios | No se guardan modelos inválidos |
+| `hs-model` | validación de nombre, referencias y uso de cada elemento | No se guardan modelos inválidos |
 | `hs-project::schema` | migraciones idempotentes, rechazo de esquema futuro | Compatibilidad hacia adelante segura |
 | `hs-project` (integración) | guardar→abrir idéntico (incl. UTF-8), cierre inesperado + recuperación, rotación de backups, duplicado, archivo corrupto, carpeta no vacía | No perder proyectos |
 | `swmm-sys` | enlace y versión 5.2.x | El motor compila y enlaza |
@@ -127,6 +127,13 @@ cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.
 | Bloques (`hs-mesh`, `hs-surface`) | tamaños contiguos a lo sumo al doble, zonas que quedan finas, bloques iguales = malla uniforme, lago en reposo, flujo uniforme, volumen, refinar parte del dominio | Los cambios de tamaño no agregan agua ni la mueven |
 | `hs-render` terreno | los niveles vecinos coinciden en su borde, sin grietas en 16 vistas, una torre de una celda se ve de cerca, vacíos sin dato | De lejos se simplifica, de cerca no |
 | `apps/cli/tests/workspace.rs` | licencias de todo lo enlazado en Windows; el cálculo no depende de la visualización ni al revés | Reglas de `LICENSE_AUDIT` y `ARCHITECTURE` |
+
+| `hs-surface` escalones | energía conservada al subir, reposo exacto, cordones y muros contra la corriente crítica (caso `cordon`), nivel impuesto que sube de golpe | El agua que pasa por encima de un cordón es la debida |
+| `hs-mesh` cordones | sólo levantan, fuera de la malla no cambian nada, aviso de calles angostas | |
+| `hs-terrain` D∞ | plano inclinado en cualquier ángulo, conservación del área | |
+| `hs-project` | migración a v7, recuperación desde una versión anterior, dos ventanas, duplicado con terrenos | No se pierden datos |
+| `apps/desktop` edición | escribir es un solo paso de deshacer y agregar es otro; nombres libres; nombre de carpeta válido | |
+| `hs-validation` | un valor inválido o agua perdida hacen fallar el caso | La batería no esconde errores |
 
 Los tests de placa de video usan el emulador si no hay otra, y se omiten si no hay ninguno.
 

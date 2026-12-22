@@ -9,11 +9,11 @@ Plataforma de escritorio para modelado hidrológico e hidráulico 2D/3D de drena
 - Proyectos `.hsim`: crear, abrir, guardar, duplicar, backups rotativos, autoguardado y recuperación tras cierre inesperado, migraciones de esquema.
 - Motor de red EPA SWMM 5.2.4 integrado (dominio público), ejecutado en un proceso separado, con balance de continuidad.
 - Terreno (GeoTIFF, puntos→TIN), sistemas de coordenadas, DXF/DWG y edición de polígonos, en 2D y 3D.
-- Tormentas, materiales, infiltración, subcuencas, análisis topográfico y lluvia neta (sin tránsito).
-- Simulación 2D de aguas someras con lluvia, infiltración, edificios y bordes; mapas de tirante y velocidad, caudales y balance de volumen.
+- Tormentas, materiales, infiltración, subcuencas, análisis topográfico (D8 y D∞) y lluvia neta (sin tránsito).
+- Simulación 2D de aguas someras con lluvia, infiltración, edificios, cordones, muros y bordes; mapas de tirante y velocidad, caudales y balance de volumen.
 - Red de drenaje editable (cámaras, sumideros, conductos, vertederos, bombas, descargas), importación y exportación `.inp`, y simulación conjunta con la superficie.
 - Resultados en 3D: agua por tirante o velocidad, flechas, partículas, red enterrada con su llenado y edificios. Línea de tiempo con reproducción, consulta en un punto y corrida en vivo.
-- Batería de validación con 22 casos (`hydrosim-validate`).
+- Batería de validación con 23 casos (`hydrosim-validate`).
 - Informe PDF, tablas CSV, video (MP4 con [ffmpeg](https://ffmpeg.org) instalado, o imágenes), perfiles y caudales por sección, comparación de corridas y mapa de peligrosidad.
 - Cálculo en la placa de video, si en esa computadora resulta al menos 5 veces más rápido y da lo mismo; celdas más grandes donde el terreno es parejo (aproximado).
 - CLI `hydrosim` para uso sin interfaz.

@@ -25,7 +25,7 @@ hydrosim/
 │  ├─ hs-cad/           # DXF/DWG (acadrust) → geometría
 │  ├─ hs-terrain/       # DEM, TIN, interpolación, pendientes, D8/D∞, priority-flood, cuencas, historial de ediciones
 │  ├─ hs-mesh/          # malla hidráulica estructurada (+bloques refinados), calidad, rasterización de obstáculos
-│  ├─ hs-model/         # modelo de dominio: materiales, subcuencas, edificios, red, tormentas, escenarios (datos puros)
+│  ├─ hs-model/         # modelo de dominio: materiales, subcuencas, edificios, red, tormentas (datos puros)
 │  ├─ hs-project/       # persistencia: SQLite + migraciones de esquema, autosave, backups, bloqueo
 │  ├─ hs-hydrology/     # lluvia (IDF, hietogramas), infiltración (Horton, GA, CN, constante), abstracciones
 │  ├─ hs-surface/       # solver 2D: etapa1 (estático), inercial local, SWE HLLC (CPU f64)
@@ -35,7 +35,7 @@ hydrosim/
 │  ├─ hs-coupling/      # intercambio 1D/2D (vertedero/orificio, limitadores, sincronización)
 │  ├─ hs-simulation/    # orquestador: config, pasos, checkpoints, diagnóstico, IPC con la GUI
 │  ├─ hs-results/       # almacén de resultados (Zarr), índices temporales, máximos, streaming
-│  ├─ hs-post/          # consultas puntuales, perfiles, hidrogramas, comparación de escenarios, zonas críticas
+│  ├─ hs-post/          # consultas puntuales, perfiles, hidrogramas, comparación de corridas, peligrosidad
 │  ├─ hs-report/        # informes PDF (Typst), CSV, gráficos, video (ffmpeg externo)
 │  ├─ hs-render/        # renderer wgpu: terreno LOD, agua, colormaps, vectores, partículas
 │  ├─ hs-ui/            # paneles egui, herramientas CAD/GIS, comandos undo/redo
@@ -50,6 +50,10 @@ hydrosim/
 ```
 
 Cambios respecto de la estructura orientativa: `project` se divide en `hs-model` (datos) y `hs-project` (persistencia); `hydraulics` se descompone en `hs-surface`/`hs-network`/`hs-coupling`; `visualization` en `hs-render` (GPU) y `hs-ui` (interacción); se agregan `hs-cad`, `swmm-sys` y los binarios `worker`/`cli`.
+
+Estado: `hs-geometry` quedó como `hs-vector`. **`hs-ui` y `hs-results` no se crearon**: los paneles están en `apps/desktop` y los resultados, en `hs-simulation` (GeoTIFF y CSV, ADR-016). Los tests de integración y las mediciones de rendimiento están en cada crate (`tests/` y `examples/`). El diagrama que sigue es el del diseño; las dependencias reales las controla `apps/cli/tests/workspace.rs`.
+
+**Escenarios**: un escenario es un modelo 2D (terreno, red, tormenta, materiales, bordes y malla). Se arma otro con «Duplicar» y se comparan sus corridas. Cada corrida guarda todo lo que usó (`corrida.json`).
 
 ## 3. Diagrama de módulos (capas, dependencias hacia abajo)
 
@@ -123,11 +127,11 @@ Reglas: `hs-render` nunca importa `hs-surface`/`hs-network`; `hs-surface` nunca 
 
 | Categoría | Dueño | Persistencia | Mutabilidad |
 |---|---|---|---|
-| Datos de proyecto (metadatos, CRS, escenarios) | hs-model | SQLite | Editable con undo/redo |
+| Datos de proyecto (metadatos, CRS) | hs-model | SQLite | Editable |
 | Geometría (polígonos, líneas, red) | hs-model + hs-geometry | SQLite (WKB) | Editable |
 | Terreno original | hs-terrain | GeoTIFF inmutable + hash | **Nunca se modifica** |
 | Terreno de cálculo | hs-terrain | GeoTIFF derivado + log de operaciones | Regenerable |
-| Parámetros físicos | hs-model | SQLite | Editable, versionados por escenario |
+| Hidrología y modelos 2D | hs-model | SQLite | Editable con undo/redo |
 | Malla hidráulica | hs-mesh | Binario cacheado + parámetros | Regenerable |
 | Estado de simulación | hs-simulation | Checkpoints binarios | Interno al worker |
 | Resultados | hs-results | Zarr por corrida | Inmutable tras finalizar |
@@ -140,7 +144,7 @@ Un objeto de biblioteca/visual sin propiedades hidráulicas completas tiene `hyd
 ### 5.1 Etapa 1 — análisis estático del terreno (no hidrodinámico)
 Priority-flood (Barnes 2014) para depresiones, D8 y D∞, acumulación de flujo, volumen/cota de llenado de depresiones, trayectorias. Resultados etiquetados en UI y en informes como **"análisis topográfico, no hidráulico"**.
 
-Estado (Fase 3): implementado con D8; **D∞ pendiente**. El borde del DEM y las celdas junto a NoData son salidas; allí la pendiente se prolonga hacia afuera para no crear falsos colectores a lo largo del borde.
+Estado: implementado con D8 (Fase 3) y con D∞ para el área aportante (Fase 9). Las cuencas se delimitan con D8, que da a cada celda una sola salida. El borde del DEM y las celdas junto a NoData son salidas; allí la pendiente se prolonga hacia afuera para no crear falsos colectores a lo largo del borde.
 
 ### 5.2 Solver principal — SWE 2D
 - Ecuaciones: aguas someras 2D en forma conservativa (h, hu, hv) con términos fuente de pendiente de fondo, fricción de Manning, lluvia neta e intercambio con red.
@@ -165,6 +169,8 @@ Estado (Fase 4): implementado en CPU f64, con estas diferencias respecto del dis
 
 Estado (Fase 9):
 - **Lo seco no se recorre**: cada fila guarda el tramo con agua y sus vecinas, y los pasos sólo pasan por ahí. El resultado es idéntico bit a bit.
+- **Agua que sube un escalón**: la reconstrucción hidrostática da reposo exacto pero descarta la energía de velocidad del agua que se acerca a un escalón. Cuando el flujo sube, el tirante sobre el escalón se calcula ahora conservando la energía, sin pasar del crítico; en reposo es idéntica a la anterior. Además, la pendiente de segundo orden no se usa sobre un cordón aislado, porque lo levantaba. Caso de validación `cordon`.
+- **Paso de tiempo**: también tiene en cuenta el nivel o caudal impuesto que rige al final del paso.
 - **Celdas de borde con un solo vecino**: la reconstrucción pesa la pendiente por cuán mojado está ese vecino. Antes, una película de agua cuesta arriba cambiaba el flujo de golpe al cruzar `h_dry`.
 - **Placa de video** (`hs-gpu`, ADR-008): optativa, sólo con las ecuaciones completas de segundo orden y malla uniforme. La CPU en f64 es la referencia.
 - Limitación de f32: una película de menos de unos 0,04 mm puede no avanzar en la placa, porque su cambio por paso es menor que la unidad de volumen. El agua no se pierde.
@@ -179,7 +185,7 @@ Estado: implementado (`hs-surface/src/inertial.rs`), con el promedio espacial de
 - Detección de incompatibilidad: advertir si celda > 2× ancho de calle/cordón detectado, o si la celda es menor que la resolución del DEM (falsa precisión).
 - Refinamiento local: **bloques anidados 2:1** (block-structured AMR estático) en Fase 9 [I]; no estructurada triangular sólo si los benchmarks lo justifican [I].
 
-Estado (Fase 4): cartesiana uniforme con cota **promedio** por celda, y aviso si la celda es menor que la del DEM. Pendientes: cordones por línea de quiebre y aviso de celda gruesa frente al ancho de calle.
+Estado (Fase 4): cartesiana uniforme con cota **promedio** por celda, y aviso si la celda es menor que la del DEM. Un cordón, muro o terraplén se agrega con una línea de quiebre (Fase 9): levanta la cota de las celdas que cruza, nunca la baja. La cresta queda de una celda de ancho. Se avisa si la celda es muy grande para las calles dibujadas.
 
 Estado (Fase 9): bloques 2:1 fijos (ADR-005), optativos por modelo. `hs_mesh::Blocks` ubica cada grupo de 4 × 4 celdas; `Grid::len()` cuenta sólo las celdas que existen, y su posición y tamaño salen de `center(c)` y `size(c)`. Los resultados se guardan en el ráster de la malla fina: una celda grande ocupa varios píxeles iguales.
 
