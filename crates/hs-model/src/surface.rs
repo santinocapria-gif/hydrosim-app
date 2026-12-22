@@ -51,6 +51,17 @@ impl TimeSeries {
             .map(|p| p.1)
             .fold(f64::NEG_INFINITY, f64::max)
     }
+
+    /// Mayor valor entre dos instantes.
+    pub fn max_between(&self, t0: f64, t1: f64) -> f64 {
+        let p = &self.points;
+        let inside = p.partition_point(|q| q.0 <= t0)..p.partition_point(|q| q.0 < t1);
+        p.get(inside)
+            .unwrap_or_default()
+            .iter()
+            .map(|q| q.1)
+            .fold(self.at(t0).max(self.at(t1)), f64::max)
+    }
 }
 
 /// Interpolación lineal en una tabla no vacía, constante fuera de sus extremos.

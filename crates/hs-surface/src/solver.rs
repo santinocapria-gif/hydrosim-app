@@ -78,8 +78,6 @@ pub struct Diagnostics {
     pub steps: u64,
     pub dt: f64,
     pub dt_min: f64,
-    /// Celda que fijó el último paso.
-    pub limiting_cell: usize,
     pub max_froude: f64,
     /// Veces que el limitador de vaciado redujo la salida de una celda.
     pub drained: u64,
@@ -579,14 +577,14 @@ impl Solver {
             ..
         } = &mut self.region;
         let (cells, everywhere) = (&*cells, *everywhere);
-        let (mut s, c, froude) = self
+        let (mut s, froude) = self
             .u
             .par_chunks(nx)
             .zip(wet.par_iter_mut())
             .enumerate()
             .with_min_len(rows)
             .map(|(j, (row, wet))| {
-                let mut best = (0.0f64, 0usize, 0.0f64);
+                let mut best = (0.0f64, 0.0f64);
                 *wet = Span::EMPTY;
                 let range = if everywhere { 0..nx } else { cells[j].cells() };
                 for i in range {
@@ -598,28 +596,14 @@ impl Solver {
                     let (a, b) = velocity(u, h_dry);
                     let c = (G * u.h).sqrt();
                     let s = advection * a.abs().max(b.abs()) + c;
-                    if s > best.0 {
-                        best.0 = s;
-                        best.1 = j * nx + i;
-                    }
-                    best.2 = best.2.max(norm(a, b) / c);
+                    best.0 = best.0.max(s);
+                    best.1 = best.1.max(norm(a, b) / c);
                 }
                 // Una celda más grande tarda más en cruzarse.
                 best.0 /= g.row_size(j);
                 best
             })
-            .reduce(
-                || (0.0, 0, 0.0),
-                |a, b| {
-                    let m = if b.0 > a.0 || (b.0 == a.0 && b.1 < a.1) {
-                        b
-                    } else {
-                        a
-                    };
-                    (m.0, m.1, a.2.max(b.2))
-                },
-            );
-        self.diag.limiting_cell = c;
+            .reduce(|| (0.0, 0.0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         self.diag.max_froude = self.diag.max_froude.max(froude);
         for (b, e) in self.boundaries.iter().zip(&self.edges) {
             if matches!(b, Boundary::Discharge(_) | Boundary::Stage(_)) {
@@ -637,7 +621,7 @@ impl Solver {
         for (b, e) in self.boundaries.iter().zip(&self.edges) {
             match b {
                 Boundary::Discharge(q) if !e.is_empty() => {
-                    let q = q.at(self.time).max(q.at(self.time + self.p.dt_max));
+                    let q = q.max_between(self.time, self.time + self.p.dt_max);
                     let level = self.critical_level(e, q);
                     for f in e {
                         s = s.max(
@@ -646,7 +630,8 @@ impl Solver {
                     }
                 }
                 Boundary::Stage(h) => {
-                    let level = h.at(self.time) - self.datum;
+                    let level =
+                        h.max_between(self.time, self.time + self.p.dt_max) - self.datum;
                     for f in e {
                         s = s.max(
                             (1.0 + advection) * (G * (level - self.g.z[f.cell]).max(0.0)).sqrt(),
