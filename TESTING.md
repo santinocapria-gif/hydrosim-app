@@ -112,6 +112,14 @@ cargo run --release -p hs-validation -- --fetch --report docs/VALIDATION_REPORT.
 - Correr todos los casos y actualizar el informe cuando cambie el solver, el acoplamiento o la malla.
 - Tests nuevos en `hs-surface`: entrada de agua junto a celdas fuera del dominio (cuatro lados, caudal y nivel), nivel impuesto en una esquina, llenado brusco.
 
+## Cobertura agregada en Fase 8
+| Área | Tests | Qué garantizan |
+|---|---|---|
+| `hs-post` | perfil y caudal contra cuentas a mano, línea que sale de la malla o cruza un edificio, comparación con mallas iguales y distintas, límites de cada clase de peligrosidad, CSV con coma decimal | Lo informado sale de los archivos de la corrida |
+| `hs-report` | dos informes iguales byte a byte, textos con caracteres especiales, MP4 (si hay ffmpeg) y PNG, cancelación sin restos | El informe es reproducible |
+| `hs-project` | leer un proyecto abierto no toca su bloqueo ni su recuperación | La CLI no hace perder datos |
+| `apps/cli` | recorrido completo: correr, listar, informe, CSV, comparación | |
+
 ## Política
 - Cada módulo nuevo llega con tests; cada bug corregido, con un test que lo reproduce.
 - Solvers: no se declara validada una capacidad que no tenga un caso en `docs/VALIDATION_REPORT.md`.

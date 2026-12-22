@@ -44,6 +44,8 @@ Estado de la Fase 6: contenido completo. **Falta para cerrarla**: comprobar la f
 
 Estado de la Fase 7: cumplida. 19 de 20 casos cumplen; EA 5 queda 0,1 cm afuera en un punto. `docs/VALIDATION_REPORT.md` detalla qué está validado y qué no.
 
+Estado de la Fase 8: cumplida. Informe PDF reproducible byte a byte, perfiles y caudales por sección, comparación de corridas, peligrosidad, tablas CSV y video del mapa y de la Vista 3D.
+
 Nota: la Fase 7 no es la primera validación; cada fase valida su propio incremento. Fase 7 consolida y compara contra motores externos.
 
 ## MVP (fin de Fase 6 recortada)

@@ -57,7 +57,13 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Razones**: aislamiento de fallos, SWMM de instancia única, escenarios en paralelo, ejecución headless para validación.
 
 ## ADR-013 Informes y exportación
-- PDF con Typst (lib), gráficos con plotters/egui_plot, CSV nativo, MP4 con ffmpeg externo.
+- PDF con Typst (lib), gráficos propios en SVG, CSV nativo, MP4 con ffmpeg externo.
+- **Implementado en Fase 8** (`hs-post` calcula y dibuja; `hs-report` arma el PDF y el video):
+  - **Mismo archivo, byte a byte**: el PDF lleva la fecha de la corrida, no la del momento, y sólo las fuentes incluidas en `typst-assets`. Dos informes iguales vienen de la misma corrida y las mismas opciones.
+  - Gráficos SVG propios en lugar de plotters: 300 líneas, sin dependencia, los mismos en el informe de validación.
+  - **ffmpeg no se distribuye**: se usa el instalado (`HYDROSIM_FFMPEG` o el `PATH`). Si no está, se guardan imágenes PNG numeradas. Así su licencia no alcanza al programa.
+  - Un cuadro por instante guardado, sin interpolar: el video muestra sólo lo calculado.
+- **Peligrosidad**: clases H1 a H6 de la guía australiana AIDR 7-3 (2017), con el máximo simultáneo de tirante por velocidad. Es una clasificación publicada, no una norma argentina.
 
 ## ADR-014 Calidad
 - `cargo test` + `nextest`, `proptest` para invariantes (masa, positividad), `criterion` para benchmarks, `insta` para snapshots de informes, `clippy -D warnings`, `cargo-deny` (licencias + capas), CI en GitHub Actions `windows-latest`.

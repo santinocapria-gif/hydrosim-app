@@ -1,5 +1,24 @@
 # Changelog
 
+## [Sin publicar] — Fase 8: Postproceso
+### Agregado
+- Informe PDF de una corrida: resumen, balance, advertencias, mapas de tirante, velocidad y peligrosidad, edificios alcanzados, secciones, red y comparación opcional con otra corrida. El mismo informe sale igual, byte a byte.
+- Secciones de resultados: líneas dibujadas en la vista 2D con esa clase. Perfil con terreno, agua en el instante de la línea de tiempo y nivel máximo; caudal estimado en el tiempo.
+- Comparación de dos corridas: mapa de diferencia y superficies que cambian.
+- Mapa de peligrosidad H1 a H6 (AIDR 7-3).
+- Tablas CSV para abrir en Excel (punto y coma, coma decimal).
+- Video del mapa de tirantes y de la Vista 3D: MP4 si ffmpeg está instalado; si no, imágenes PNG.
+- CLI: `runs`, `report`, `export-csv`, `compare` y `video`.
+- `hs-post` y `hs-report`.
+
+### Corregido
+- La CLI borraba el bloqueo y la recuperación de un proyecto abierto o cerrado de golpe: podía perderse lo no guardado. Ahora sólo lee, y se niega a modificar un proyecto en uso.
+- El valor bajo el cursor a la derecha del último píxel de un ráster era el de la fila siguiente.
+
+### Limitaciones conocidas
+- El caudal por una sección se estima con los resultados guardados: es aproximado.
+- El video de la Vista 3D no incluye las partículas.
+
 ## [Sin publicar] — Pendientes de la Fase 4
 ### Agregado
 - Ecuación inercial local, a elección en cada modelo 2D: aproximada y más rápida, para flujo lento. El resultado avisa en qué parte del área mojada el flujo fue demasiado rápido para usarla.

@@ -96,6 +96,7 @@ graph TD
   ui --> model & post & res
   render --> res & mesh & terr & gpu
   report --> post
+  val --> post
   sim --> coup & surf & net & hyd & res & proj
   post --> res & model
   val --> sim & post
@@ -221,6 +222,13 @@ Vista en vivo (Fase 6): el worker avisa cuántos instantes guardó (`Progress::s
 - Restricción: el render no suaviza valores, no extrapola ni inventa agua donde el solver tiene h ≤ umbral.
 - `hs-render` recibe vectores de números: no conoce corridas ni solvers. La escena la arma `apps/desktop/src/view3d.rs` con lo que lee `hs_simulation::frames`.
 - `apps/desktop/src/playback.rs` es el reloj único de las vistas 2D y 3D. Lee hasta 8 instantes por adelantado y guarda hasta 768 MB.
+
+### Postproceso (Fase 8)
+- `hs-post` lee las corridas del disco: perfiles y caudal por una línea, comparación de dos corridas, peligrosidad, edificios alcanzados, mapas y gráficos SVG, tablas CSV. No conoce la interfaz ni el solver.
+- `hs-report` arma el PDF (Typst) y codifica el video (ffmpeg externo). `video::Writer` recibe imágenes: el mapa 2D se dibuja allí y la Vista 3D llega ya dibujada desde `apps/desktop`.
+- El caudal por una sección se estima con el tirante y la velocidad **guardados** en cada celda que cruza la línea. No es el flujo numérico de las caras: puede diferir unos puntos por ciento, y así se rotula.
+- Dos corridas con mallas distintas se comparan en la más fina, y se avisa que parte de la diferencia es de la malla.
+- La línea de comandos lee los proyectos con `ProjectStore::read`, que no toca el bloqueo ni la recuperación de una sesión abierta.
 
 ## 10. Persistencia y robustez
 - Proyecto `Nombre.hsim/` (carpeta-paquete): `project.sqlite`, `terrain/`, `meshes/`, `runs/<id>/`, `backups/`, `logs/`.
