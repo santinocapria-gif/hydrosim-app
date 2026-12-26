@@ -2,8 +2,9 @@
 //! (ADR-008).
 //!
 //! Es el mismo esquema de segundo orden, en f32. Para no perder volumen por
-//! redondeo, el agua se cuenta en unidades enteras (ver `step.wgsl`). La lluvia,
-//! la infiltración, la red y el balance siguen en el solver de CPU.
+//! redondeo, el agua se cuenta en unidades enteras (ver `step.wgsl`). La lluvia
+//! y la infiltración también se calculan acá; la red y el balance siguen en el
+//! solver de CPU.
 
 mod measure;
 
@@ -11,8 +12,9 @@ pub use measure::{MIN_GAIN, Measure, TEST_SIDES, measure};
 
 use bytemuck::{Pod, Zeroable, cast_slice};
 use hs_core::{HsError, HsResult};
+use hs_model::hydrology::InfiltrationModel;
 use hs_surface::accel::*;
-use hs_surface::{Boundary, Equations, Order, Solver};
+use hs_surface::{Boundary, Equations, Order, Solver, SurfaceMaterial};
 use std::collections::BTreeMap;
 use std::time::Instant;
 use wgpu::BufferUsages as Use;
@@ -21,6 +23,9 @@ use wgpu::util::DeviceExt;
 /// Duración buscada de cada envío a la placa (s). Windows corta los que pasan
 /// de 2 s.
 const SUBMIT: f64 = 0.1;
+/// Desde cuándo una ventana se devuelve sin terminar (s), para poder avisar el
+/// avance.
+const PATIENCE: f64 = 0.5;
 /// Pasos por envío, como máximo.
 const MAX_BATCH: usize = 256;
 /// Celdas por grupo de trabajo en x y en y (`@workgroup_size` del shader).
@@ -63,6 +68,13 @@ struct Clock {
     froude: u32,
     deepest: u32,
     pause: f32,
+    every: f32,
+    rate: f32,
+    since: f32,
+    carry: f32,
+    soaked: f32,
+    span: f32,
+    rain: f32,
 }
 
 #[repr(C)]
@@ -89,6 +101,74 @@ struct Bound {
     q1: f32,
     slope: f32,
     share: f32,
+}
+
+/// Material, como lo lee `source_pass`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Soil {
+    kind: u32,
+    depression: u32,
+    values: [f32; 6],
+}
+
+impl Soil {
+    fn new(m: &SurfaceMaterial) -> Self {
+        let (kind, v) = match m.infiltration {
+            InfiltrationModel::Impervious => (0, [0.0; 5]),
+            InfiltrationModel::Constant { rate_m_s } => (1, [rate_m_s, 0.0, 0.0, 0.0, 0.0]),
+            InfiltrationModel::Horton {
+                f0_m_s,
+                fmin_m_s,
+                decay_1_s,
+                dry_time_s,
+                max_total_m,
+            } => {
+                // Como en `hs_hydrology`: el suelo recupera el 98 % en ese
+                // tiempo.
+                let recovery = -(0.02f64.ln()) / dry_time_s.max(1e-6 * 86_400.0);
+                let most = max_total_m.unwrap_or(-1.0);
+                (2, [f0_m_s, fmin_m_s, decay_1_s, recovery, most])
+            }
+            InfiltrationModel::GreenAmpt {
+                suction_m,
+                ks_m_s,
+                deficit,
+            } => {
+                let upper_ft = 4.0 * (ks_m_s / 0.0254 * 3600.0).sqrt() / 12.0;
+                (3, [suction_m, ks_m_s, deficit, upper_ft, 0.0])
+            }
+            InfiltrationModel::CurveNumber { cn, dry_time_s } => {
+                let top = (1000.0 / cn - 10.0) * 0.0254;
+                (4, [top, dry_time_s, 0.0, 0.0, 0.0])
+            }
+        };
+        let mut values = [0.0; 6];
+        for (to, from) in values.iter_mut().zip(v) {
+            *to = from as f32;
+        }
+        Self {
+            kind,
+            depression: (m.depression_m / UNIT).round().min(DEEPEST / UNIT) as u32,
+            values,
+        }
+    }
+
+    /// Estado inicial del suelo: ver `Ground` en `step.wgsl`.
+    fn ground(&self) -> [u32; 12] {
+        let mut g = [0; 12];
+        match self.kind {
+            // Déficit inicial.
+            3 => g[8] = self.values[2].to_bits(),
+            // Capacidad, y la del evento.
+            4 => {
+                g[6] = (f64::from(self.values[0]) / UNIT) as u32;
+                g[9] = self.values[0].to_bits();
+            }
+            _ => {}
+        }
+        g
+    }
 }
 
 fn engine(e: impl std::fmt::Display) -> HsError {
@@ -192,6 +272,8 @@ struct Buffers {
     mail: wgpu::Buffer,
     watch: wgpu::Buffer,
     orders: wgpu::Buffer,
+    ground: wgpu::Buffer,
+    told: wgpu::Buffer,
 }
 
 /// Una pasada lista para despachar.
@@ -202,9 +284,14 @@ struct Pass {
     size: u64,
 }
 
+/// Bytes de `Ground` en el shader.
+const GROUND: usize = 48;
+
 const GRID: u64 = 0;
 const EDGES: u64 = 12;
 const ONE: u64 = 24;
+/// Lo escribe `due_pass`: cero, salvo cuando toca.
+const SOURCES: u64 = 36;
 
 pub struct Gpu {
     d: Device,
@@ -218,8 +305,11 @@ pub struct Gpu {
     /// Pasadas de un paso, en orden.
     step: Vec<Pass>,
     track: Pass,
-    pack: Pass,
-    unpack: Pass,
+    /// Decide si tocan las fuentes al terminar un paso, y las aplica.
+    soak: [Pass; 2],
+    /// Las fuentes, sin condición.
+    source: Pass,
+    tell: Pass,
     order: Pass,
     watch: Option<Pass>,
     orders: BTreeMap<u32, u32>,
@@ -227,6 +317,8 @@ pub struct Gpu {
     watched: Vec<u32>,
     /// Segundos que tarda un paso, medidos.
     pace: f64,
+    /// Ya se aplicó lluvia o infiltración.
+    advanced: bool,
 }
 
 impl Gpu {
@@ -238,7 +330,7 @@ impl Gpu {
         }
         let (nx, ny) = (s.nx, s.ny);
         let (n, nodes) = (nx * ny, (nx + 1) * (ny + 1));
-        let need = (nodes * 32) as u64;
+        let need = (nodes * 24).max(n * GROUND) as u64;
         let limits = d.device.limits();
         if need > limits.max_storage_buffer_binding_size || need > limits.max_buffer_size {
             return Err(HsError::InvalidInput(format!(
@@ -263,16 +355,16 @@ impl Gpu {
                 })
         };
 
-        let cells: Vec<[u32; 4]> = (0..n)
+        let beds: Vec<(i32, u32)> = s.bed.iter().map(|z| split(*z)).collect();
+        let beds: Vec<[u32; 2]> = beds.iter().map(|(w, p)| [*w as u32, *p]).collect();
+        let rough: Vec<[u32; 2]> = (0..n)
             .map(|c| {
-                let (whole, part) = split(s.bed[c]);
-                let manning = s.manning[c] as f32;
-                [
-                    whole as u32,
-                    part,
-                    manning.to_bits(),
-                    u32::from(s.active[c]),
-                ]
+                let material = if s.active[c] {
+                    u32::from(s.material[c]) + 1
+                } else {
+                    0
+                };
+                [(s.manning[c] as f32).to_bits(), material]
             })
             .collect();
         let edges: Vec<Edge> = s
@@ -289,6 +381,13 @@ impl Gpu {
                 }
             })
             .collect();
+        let soils: Vec<Soil> = s.materials.iter().map(Soil::new).collect();
+        let ground: Vec<[u32; 12]> = s
+            .material
+            .iter()
+            .map(|m| soils[usize::from(*m)].ground())
+            .collect();
+        let catches: Vec<f32> = s.rain_factor.iter().map(|f| *f as f32).collect();
         let mut curve: Vec<[f32; 2]> = Vec::new();
         let mut bounds = Vec::new();
         for (k, b) in s.boundaries.iter().enumerate() {
@@ -341,16 +440,29 @@ impl Gpu {
             supply: make("entregable", n * 4, out),
             moved: make("agua por cara", nodes * 8, out),
             clock: make("reloj", size_of::<Clock>(), out),
-            sizes: make("tamaños", 36, Use::INDIRECT),
+            sizes: make("tamaños", 48, Use::INDIRECT),
             bounds: filled("bordes", cast_slice(&bounds)),
             accounts: make("volumen por cara de borde", edges.len() * 16, out),
             peaks: make("máximos", n * 20, out),
-            mail: make("intercambio", n * 8, out),
+            mail: make("intercambio", 16, out),
             watch: make("celdas vigiladas", 16, out),
             orders: make("cambios", 16, out),
+            told: make("volúmenes de lluvia e infiltración", n * 8, out),
+            ground: d
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("suelo"),
+                    contents: cast_slice(&ground),
+                    usage: Use::STORAGE | Use::COPY_SRC | Use::COPY_DST,
+                }),
         };
-        let cells = filled("terreno", cast_slice(&cells));
-        let faces = make("caras", nodes * 32, out);
+        drop(ground);
+        let soils = filled("materiales", cast_slice(&soils));
+        let catches = filled("fracción de lluvia", cast_slice(&catches));
+        let beds = filled("terreno", cast_slice(&beds));
+        let rough = filled("superficie", cast_slice(&rough));
+        let masses = make("masa por cara", nodes * 8, out);
+        let pushes = make("empujes por cara", nodes * 24, out);
         let edge_list = filled("caras de borde", cast_slice(&edges));
         let curve = filled("curvas", cast_slice(&curve));
 
@@ -378,7 +490,14 @@ impl Gpu {
             step.push(pass(
                 "face_pass",
                 GRID,
-                &[(0, p), (1, &cells), (2, from), (4, &faces)],
+                &[
+                    (0, p),
+                    (1, &beds),
+                    (2, from),
+                    (4, &pushes),
+                    (20, &rough),
+                    (21, &masses),
+                ],
             ));
             if bounds.iter().any(|b| b.kind == 2 || b.kind == 4) {
                 step.push(pass(
@@ -386,12 +505,13 @@ impl Gpu {
                     ONE,
                     &[
                         (0, p),
-                        (1, &cells),
+                        (1, &beds),
                         (2, from),
                         (7, clock),
                         (9, &edge_list),
                         (10, &b.bounds),
                         (11, &curve),
+                        (20, &rough),
                     ],
                 ));
             }
@@ -401,12 +521,14 @@ impl Gpu {
                     EDGES,
                     &[
                         (0, p),
-                        (1, &cells),
+                        (1, &beds),
                         (2, from),
-                        (4, &faces),
+                        (4, &pushes),
                         (7, clock),
                         (9, &edge_list),
                         (10, &b.bounds),
+                        (20, &rough),
+                        (21, &masses),
                     ],
                 ));
             }
@@ -415,11 +537,11 @@ impl Gpu {
                 GRID,
                 &[
                     (0, p),
-                    (1, &cells),
                     (2, from),
-                    (4, &faces),
                     (5, &b.supply),
                     (7, clock),
+                    (20, &rough),
+                    (21, &masses),
                 ],
             ));
             step.push(pass(
@@ -427,10 +549,10 @@ impl Gpu {
                 GRID,
                 &[
                     (0, p),
-                    (4, &faces),
                     (5, &b.supply),
                     (6, &b.moved),
                     (7, clock),
+                    (21, &masses),
                 ],
             ));
             step.push(pass(
@@ -438,13 +560,14 @@ impl Gpu {
                 GRID,
                 &[
                     (0, p),
-                    (1, &cells),
                     (2, from),
                     (3, into),
-                    (4, &faces),
+                    (4, &pushes),
                     (5, &b.supply),
                     (6, &b.moved),
                     (7, clock),
+                    (20, &rough),
+                    (21, &masses),
                 ],
             ));
         }
@@ -456,8 +579,25 @@ impl Gpu {
             ));
         }
         let track = track(&st[0]);
-        let pack = pass("pack_pass", GRID, &[(0, p), (2, &st[0]), (14, &b.mail)]);
-        let unpack = pass("unpack_pass", GRID, &[(0, p), (3, &st[0]), (14, &b.mail)]);
+        let source = |size| {
+            pass(
+                "source_pass",
+                size,
+                &[
+                    (0, p),
+                    (3, &st[0]),
+                    (7, clock),
+                    (16, &b.ground),
+                    (17, &soils),
+                    (18, &catches),
+                    (20, &rough),
+                ],
+            )
+        };
+        let due = pass("due_pass", ONE, &[(7, clock), (8, &b.sizes)]);
+        let soak = [due, source(SOURCES)];
+        let source = source(GRID);
+        let tell = pass("tell_pass", GRID, &[(0, p), (16, &b.ground), (19, &b.told)]);
         let order = pass("order_pass", ONE, &[(0, p), (3, &st[0]), (15, &b.orders)]);
         Ok(Self {
             nx,
@@ -471,27 +611,29 @@ impl Gpu {
             edge_count: edges.len(),
             step,
             track,
-            pack,
-            unpack,
+            soak,
+            source,
+            tell,
             order,
             watch: None,
             orders: BTreeMap::new(),
             order_capacity: 2,
             watched: Vec::new(),
             pace: 0.0,
+            advanced: false,
             d,
             b,
         })
     }
 
-    fn sizes(&self) -> [u32; 9] {
+    fn sizes(&self) -> [u32; 12] {
         // Las pasadas de caras cubren una fila y una columna más.
         let [gx, gy] = [
             (self.nx + 1).div_ceil(GROUP[0]) as u32,
             (self.ny + 1).div_ceil(GROUP[1]) as u32,
         ];
         let e = self.edge_count.div_ceil(64) as u32;
-        [gx, gy, 1, e, 1, 1, 1, 1, 1]
+        [gx, gy, 1, e, 1, 1, 1, 1, 1, 0, 0, 0]
     }
 
     fn put(&self, b: &wgpu::Buffer, data: &[u8]) {
@@ -649,7 +791,7 @@ impl Accelerator for Gpu {
             .iter()
             .zip(&s.discharge)
             .zip(&s.retained)
-            .map(|((h, q), r)| [*h, q[0].to_bits(), q[1].to_bits(), r.to_bits()])
+            .map(|((h, q), r)| [*h, q[0].to_bits(), q[1].to_bits(), *r])
             .collect();
         // Las celdas inactivas no se tocan nunca: los dos estados empiezan
         // iguales.
@@ -663,6 +805,15 @@ impl Accelerator for Gpu {
             cast_slice(&vec![0u32; 4 * self.edge_count]),
         );
         self.orders.clear();
+        if self.advanced {
+            // Los volúmenes empiezan de cero; la humedad del suelo sigue.
+            let got = self.read(&[(&self.b.ground, GROUND * self.cells())])?;
+            let mut ground: Vec<[u32; 12]> = bytemuck::pod_collect_to_vec(&got[0]);
+            for g in &mut ground {
+                g[..4].fill(0);
+            }
+            self.put(&self.b.ground, cast_slice(&ground));
+        }
         Ok(())
     }
 
@@ -681,6 +832,12 @@ impl Accelerator for Gpu {
                 contents: cast_slice(&list),
                 usage: Use::STORAGE,
             });
+        self.b.mail = self.d.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("intercambio"),
+            size: (4 * cells.len()).max(16) as u64,
+            usage: Use::STORAGE | Use::COPY_SRC,
+            mapped_at_creation: false,
+        });
         self.params.watched = cells.len() as u32;
         self.put(&self.b.params, bytemuck::bytes_of(&self.params));
         let shader = self
@@ -713,6 +870,7 @@ impl Accelerator for Gpu {
 
     fn advance(&mut self, w: &Window) -> HsResult<Advance> {
         self.send_orders();
+        self.advanced |= w.sources.is_some();
         for (b, f) in self.bounds.iter_mut().zip(w.forcing) {
             (b.whole, b.part) = split(f.level[0]);
             b.rise = (f.level[1] - f.level[0]) as f32;
@@ -728,6 +886,13 @@ impl Accelerator for Gpu {
             edge_last: w.edge_depth[1] as f32,
             ..Zeroable::zeroed()
         };
+        if let Some(s) = &w.sources {
+            self.clock.every = s.every as f32;
+            self.clock.rate = s.rate as f32;
+            self.clock.since = s.since as f32;
+            self.clock.carry = s.carry as f32;
+        }
+        let begun = Instant::now();
         self.put(&self.b.clock, bytemuck::bytes_of(&self.clock));
         loop {
             // El paso anterior da una idea de cuántos faltan.
@@ -763,6 +928,14 @@ impl Accelerator for Gpu {
                         } else {
                             c.dispatch_workgroups_indirect(&self.b.sizes, p.size);
                         }
+                    }
+                    if w.sources.is_some() {
+                        let [due, soak] = &self.soak;
+                        // Escribe los tamaños: tampoco puede depender de ellos.
+                        due.bind(&mut c);
+                        c.dispatch_workgroups(1, 1, 1);
+                        soak.bind(&mut c);
+                        c.dispatch_workgroups_indirect(&self.b.sizes, soak.size);
                     }
                 }
                 if let Some(p) = &self.watch {
@@ -800,6 +973,9 @@ impl Accelerator for Gpu {
             if did == 0 {
                 return Err(engine("el cálculo no avanza"));
             }
+            if begun.elapsed().as_secs_f64() > PATIENCE {
+                break;
+            }
         }
         let c = &self.clock;
         Ok(Advance {
@@ -808,6 +984,13 @@ impl Accelerator for Gpu {
             } else {
                 c.elapsed.into()
             },
+            soaked: (c.span > 0.0).then(|| {
+                if c.soaked >= c.length {
+                    w.seconds
+                } else {
+                    c.soaked.into()
+                }
+            }),
             steps: u64::from(c.steps),
             dt: c.dt.into(),
             dt_min: c.dt_min.into(),
@@ -818,33 +1001,31 @@ impl Accelerator for Gpu {
         })
     }
 
-    fn depths(&mut self) -> HsResult<Vec<u32>> {
+    fn sources(&mut self, seconds: f64, rain: f64) -> HsResult<()> {
         self.send_orders();
-        self.dispatch(&[&self.pack], None);
-        let got = self.read(&[(&self.b.mail, 4 * self.cells())])?;
-        Ok(bytemuck::pod_collect_to_vec(&got[0]))
-    }
-
-    fn set_depths(&mut self, depth: &[u32], retained: &[f32]) -> HsResult<()> {
-        self.d
-            .queue
-            .write_buffer(&self.b.mail, 0, cast_slice(depth));
-        self.d
-            .queue
-            .write_buffer(&self.b.mail, 4 * self.cells() as u64, cast_slice(retained));
-        self.dispatch(&[&self.unpack], None);
+        self.advanced = true;
+        self.clock.span = seconds as f32;
+        self.clock.rain = rain as f32;
+        self.put(&self.b.clock, bytemuck::bytes_of(&self.clock));
+        self.dispatch(&[&self.source], None);
+        if let Some(p) = &self.watch {
+            self.dispatch(&[p], Some(self.watched.len().div_ceil(64) as u32));
+            let got = self.read(&[(&self.b.mail, 4 * self.watched.len())])?;
+            self.watched = bytemuck::pod_collect_to_vec(&got[0]);
+        }
         Ok(())
     }
 
     fn snapshot(&mut self) -> HsResult<Snapshot> {
         self.send_orders();
         // Los máximos se miden al empezar cada paso: falta el último estado.
-        self.dispatch(&[&self.track], None);
+        self.dispatch(&[&self.track, &self.tell], None);
         let n = self.cells();
         let got = self.read(&[
             (&self.b.states[0], 16 * n),
             (&self.b.peaks, 20 * n),
             (&self.b.accounts, 16 * self.edge_count),
+            (&self.b.told, 8 * n),
         ])?;
         self.put(
             &self.b.accounts,
@@ -859,6 +1040,8 @@ impl Accelerator for Gpu {
                 .iter()
                 .map(|s| [f32::from_bits(s[1]), f32::from_bits(s[2])])
                 .collect(),
+            retained: state.iter().map(|s| s[3]).collect(),
+            sources: bytemuck::pod_collect_to_vec(&got[3]),
             peaks: bytemuck::pod_collect_to_vec(&got[1]),
             edges: edges
                 .iter()

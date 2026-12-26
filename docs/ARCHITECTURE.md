@@ -29,7 +29,7 @@ hydrosim/
 │  ├─ hs-project/       # persistencia: SQLite + migraciones de esquema, autosave, backups, bloqueo
 │  ├─ hs-hydrology/     # lluvia (IDF, hietogramas), infiltración (Horton, GA, CN, constante), abstracciones
 │  ├─ hs-surface/       # solver 2D: etapa1 (estático), inercial local, SWE HLLC (CPU f64)
-│  ├─ hs-gpu/           # pasos hidráulicos del solver en la placa de video (wgpu compute)
+│  ├─ hs-gpu/           # pasos hidráulicos, lluvia e infiltración en la placa de video (wgpu compute)
 │  ├─ swmm-sys/         # FFI cruda a SWMM 5.2.4 vendorizado (cc build)
 │  ├─ hs-network/       # API segura sobre swmm-sys + escritor .inp desde hs-model
 │  ├─ hs-coupling/      # intercambio 1D/2D (vertedero/orificio, limitadores, sincronización)

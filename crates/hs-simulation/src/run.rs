@@ -6,10 +6,11 @@ use hs_core::{HsError, HsResult, mass::MassTerm};
 use hs_coupling::{Coupled, Settings};
 use hs_gis::{Crs, GeoTransform, Raster, write_geotiff};
 use hs_surface::{Equations, Params, Solver};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Tope de instantes guardados por corrida.
 const MAX_FRAMES: f64 = 1000.0;
@@ -123,6 +124,7 @@ pub fn run(
     let mut times = vec![0.0];
     maps.frame(0, e.surface())?;
     progress(e.progress().within(m.duration_s, 1));
+    let mut pace = Pace::new(e.progress());
     let mut net = vec![0.0; p.boundaries.len()];
     let mut last = 0.0;
     while e.surface().time() < m.duration_s {
@@ -137,7 +139,7 @@ pub fn run(
             if t <= e.surface().time() {
                 continue;
             }
-            e.run_until(t, |x| progress(x.within(m.duration_s, k)))?;
+            e.run_until(t, &mut pace, |x| progress(x.within(m.duration_s, k)))?;
             if let (Engine::Coupled(c), Some(w)) = (&e, &mut network_series) {
                 w.row(t, c)?;
             }
@@ -271,28 +273,81 @@ impl Engine {
     }
 
     /// Avisa cada medio segundo de reloj aunque el tramo sea lento.
-    fn run_until(&mut self, t: f64, mut tick: impl FnMut(Progress)) -> HsResult<()> {
-        let mut last = Instant::now();
-        let mut due = || {
-            let due = last.elapsed().as_millis() >= 500;
-            if due {
-                last = Instant::now();
-            }
-            due
-        };
+    fn run_until(
+        &mut self,
+        t: f64,
+        pace: &mut Pace,
+        mut tick: impl FnMut(Progress),
+    ) -> HsResult<()> {
         match self {
             Self::Surface(s) => s.advance_to(t, |s| {
-                if due() {
-                    s.sync();
-                    tick(Progress::of(s));
+                if let Some(measure) = pace.due() {
+                    if measure {
+                        s.sync();
+                        pace.measured(Progress::of(s));
+                    }
+                    tick(pace.at(s));
                 }
             }),
             Self::Coupled(c) => c.run_until(t, |c| {
-                if due() {
-                    c.surface.sync();
-                    tick(Progress::joint(c));
+                if let Some(measure) = pace.due() {
+                    if measure {
+                        c.surface.sync();
+                        pace.measured(Progress::joint(c));
+                    }
+                    tick(pace.at(&c.surface));
                 }
             }),
+        }
+    }
+}
+
+/// Cuándo avisar el avance. El volumen de agua y su error necesitan traer todo
+/// el estado de la placa de video: se miden cada tanto, para que eso no ocupe
+/// más de un 2 % del tiempo.
+struct Pace {
+    told: Instant,
+    measured: Instant,
+    /// Lo que tardó la última medición.
+    cost: Duration,
+    shown: Progress,
+}
+
+impl Pace {
+    const EVERY: Duration = Duration::from_millis(500);
+    const SHARE: u32 = 50;
+
+    fn new(shown: Progress) -> Self {
+        let now = Instant::now();
+        Self {
+            told: now,
+            measured: now,
+            cost: Duration::ZERO,
+            shown,
+        }
+    }
+
+    /// `None` si todavía no toca avisar; si toca, si además hay que medir.
+    fn due(&mut self) -> Option<bool> {
+        if self.told.elapsed() < Self::EVERY {
+            return None;
+        }
+        self.told = Instant::now();
+        Some(self.measured.elapsed() >= Self::SHARE * self.cost)
+    }
+
+    fn measured(&mut self, p: Progress) {
+        self.cost = self.told.elapsed();
+        self.measured = Instant::now();
+        self.shown = p;
+    }
+
+    /// La última medición, con el tiempo de ahora.
+    fn at(&self, s: &Solver) -> Progress {
+        Progress {
+            time_s: s.time(),
+            dt_s: s.diagnostics().dt,
+            ..self.shown
         }
     }
 }
@@ -547,17 +602,28 @@ struct Maps<'a> {
 }
 
 impl Maps<'_> {
-    fn write(&self, f: Field, v: impl Fn(usize) -> f64) -> HsResult<()> {
+    fn raster(&self, v: impl Fn(usize) -> f64) -> HsResult<Raster> {
         let g = self.grid;
         let data = g.raster(|c| v(c) as f32);
         let geo = GeoTransform::north_up(g.origin[0], g.origin[1], g.dx);
-        let r = Raster::new(g.nx, g.ny, geo, self.crs.clone(), data)?;
-        write_geotiff(&self.out.join(f.file()), &r)
+        Raster::new(g.nx, g.ny, geo, self.crs.clone(), data)
+    }
+
+    fn save(&self, f: Field, r: &Raster) -> HsResult<()> {
+        write_geotiff(&self.out.join(f.file()), r)
+    }
+
+    fn write(&self, f: Field, v: impl Fn(usize) -> f64) -> HsResult<()> {
+        self.save(f, &self.raster(v)?)
     }
 
     fn frame(&self, k: usize, s: &Solver) -> HsResult<()> {
-        self.write(Field::Depth(k), |c| s.depth(c))?;
-        self.write(Field::VelocityEast(k), |c| s.velocity(c)[0])?;
-        self.write(Field::VelocityNorth(k), |c| s.velocity(c)[1])
+        let maps = [
+            (Field::Depth(k), self.raster(|c| s.depth(c))?),
+            (Field::VelocityEast(k), self.raster(|c| s.velocity(c)[0])?),
+            (Field::VelocityNorth(k), self.raster(|c| s.velocity(c)[1])?),
+        ];
+        // Comprimir es lo que más tarda: los tres a la vez.
+        maps.par_iter().try_for_each(|(f, r)| self.save(*f, r))
     }
 }

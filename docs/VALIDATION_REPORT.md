@@ -81,7 +81,7 @@ Los límites se fijaron antes de correr cada caso. Las excepciones están dichas
 | Crecida rápida en un valle | Coincide con cuatro motores en 6 de 7 puntos | EA 5 |
 | Flujo lento con la ecuación inercial local | Aproximado: coincide con LISFLOOD-FP; con las completas, hasta 5 cm de diferencia en EA 2 | Ecuación inercial local |
 | Celdas de distinto tamaño en una misma malla | Aproximado: hasta 10 cm frente a todas chicas | Celdas más grandes |
-| Cálculo en la placa de video | Concuerda con la CPU en un emulador; sin medir en una placa | `--gpu` (abajo) |
+| Cálculo en la placa de video | Concuerda con la CPU, parte en una RTX 3080 y parte en un emulador | `--gpu` (abajo) |
 | Trepada de una ola sobre una costa irregular | Contrastado con laboratorio | Monai |
 | Calle inundada entre casas | Contrastado con marcas de una crecida | Merewether |
 
@@ -95,11 +95,12 @@ Límites:
   al pie de una caída, contra una pared que recibe un chorro ni sobre un vertedero de cresta aguda.
 - **Curva nivel-caudal** como borde: el caudal sale como dice la curva (probado en `hs-surface`). Que la curva
   represente la obra es responsabilidad de quien la carga.
-- **Placa de video**: 18 casos corridos con `--gpu` sobre un emulador, el 22/12/2026. Dan el mismo veredicto que en
-  la CPU y los valores apenas cambian en la última cifra informada, salvo el lago en reposo: allí queda una
-  velocidad de 0,04 mm/s, el redondeo de 32 bits, y no cumple el límite pensado para 64 bits. El volumen cierra
-  dentro de 1e-8. Los estudios y las opciones aproximadas no se corrieron. **Falta en una placa real**: la app la compara
-  con la CPU antes de habilitarla.
+- **Placa de video**: los 13 primeros casos corridos con `--gpu` en una RTX 3080 y los seis siguientes (Monai,
+  Merewether, EA 1, 2, 4 y 5) sobre un emulador, el 22/12/2026. Dan el mismo veredicto que en la CPU, salvo el lago en
+  reposo: allí queda una velocidad de 0,04 mm/s, el redondeo de 32 bits, y no cumple el límite pensado para 64 bits. El
+  volumen cierra dentro de 1e-8. La lluvia y la infiltración en la placa dan lo mismo que en la CPU dentro de 0,1 %
+  (test `infiltration_agrees_with_the_cpu`). Los estudios y las opciones aproximadas no se corrieron. La app compara la
+  placa con la CPU en cada computadora antes de habilitarla.
 - **Ecuación inercial local**: es una opción aproximada. Sirve para llanuras con flujo lento (EA 2 y EA 4). No
   representa resaltos ni régimen supercrítico: el programa avisa cuando los hay.
 
@@ -621,8 +622,8 @@ La opción aproximada en los casos EA 2 y EA 4 (flujo lento) y EA 5 (con tramos 
 | Caso | Con LISFLOOD-FP inercial | Con las ecuaciones completas | Área con Froude mayor que 0,5 | Tiempo de cálculo frente a las completas |
 |---|---|---|---|---|
 | EA2 | 0,017 | 0,046 | 3 % | 1/2,9 |
-| EA4 | 0,006 | 0,000 | 0 % | 1/5,1 |
-| EA5 | 0,103 | 0,087 | 75 % | 1/2,7 |
+| EA4 | 0,006 | 0,000 | 0 % | 1/5,2 |
+| EA5 | 0,103 | 0,087 | 75 % | 1/3,0 |
 
 ## Estudio propio
 
@@ -645,9 +646,9 @@ La opción que agranda celdas lejos del contorno, donde el terreno es parejo. En
 
 | Caso | Celdas (m) | Desnivel admitido (m) | Celdas usadas | Tiempo de cálculo | Mayor diferencia de nivel máximo (m) | Con todas grandes (m) | Mayor diferencia de llegada (min) | Con todas grandes (min) |
 |---|---|---|---|---|---|---|---|---|
-| EA 2 | 20 a 40 | 0,1 | 42 % | 41 % | 0,042 | 0,044 | 161,6 | 164,1 |
-| EA 4 | 5 a 40 | 0,1 | 18 % | 43 % | 0,007 | 0,023 | 4,0 | 4,9 |
-| EA 5 | 25 a 100 | 1,0 | 80 % | 130 % | 0,095 | 0,398 | 0,5 | 0,5 |
+| EA 2 | 20 a 40 | 0,1 | 42 % | 34 % | 0,042 | 0,044 | 161,6 | 164,1 |
+| EA 4 | 5 a 40 | 0,1 | 18 % | 44 % | 0,007 | 0,023 | 4,0 | 4,9 |
+| EA 5 | 25 a 100 | 1,0 | 80 % | 124 % | 0,095 | 0,398 | 0,5 | 0,5 |
 
 Con todas las celdas finas el error en el cuenco es 0,47 %.
 

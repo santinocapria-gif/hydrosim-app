@@ -311,3 +311,97 @@ fn measures_this_computer() {
     // Un emulador nunca se recomienda, por rápido que parezca.
     assert!(!(d.is_software() && m.worthwhile()));
 }
+
+/// Los cuatro modelos de infiltración, con dos eventos separados por horas
+/// secas, dan lo mismo que en la CPU (que se compara con SWMM en
+/// `hs-hydrology`). Todo queda retenido: sólo intervienen lluvia y suelo.
+#[test]
+fn infiltration_agrees_with_the_cpu() {
+    let _card = one_at_a_time();
+    let day = 86_400.0;
+    let horton =
+        |f0: f64, fmin: f64, k: f64, days: f64, max: Option<f64>| InfiltrationModel::Horton {
+            f0_m_s: f0 * MM_H,
+            fmin_m_s: fmin * MM_H,
+            decay_1_s: k / 3600.0,
+            dry_time_s: days * day,
+            max_total_m: max.map(|m| m * MM),
+        };
+    let green_ampt = |s: f64, ks: f64, d: f64| InfiltrationModel::GreenAmpt {
+        suction_m: s * MM,
+        ks_m_s: ks * MM_H,
+        deficit: d,
+    };
+    let curve = |cn: f64| InfiltrationModel::CurveNumber {
+        cn,
+        dry_time_s: 7.0 * day,
+    };
+    let models = [
+        InfiltrationModel::Impervious,
+        InfiltrationModel::Constant {
+            rate_m_s: 5.0 * MM_H,
+        },
+        horton(76.2, 6.35, 4.14, 7.0, None),
+        horton(40.0, 1.0, 2.0, 0.2, None),
+        horton(40.0, 1.0, 2.0, 3.0, Some(15.0)),
+        green_ampt(110.0, 10.9, 0.2),
+        green_ampt(316.0, 0.3, 0.2),
+        green_ampt(200.0, 2.0, 0.3),
+        curve(70.0),
+        curve(90.0),
+    ];
+    let n = models.len();
+    let mut g = Grid::rectangular(n, 2, 1.0, 0.02, |_, _| 0.0);
+    for c in 0..g.len() {
+        g.material[c] = (c % n) as u16;
+        // La mitad recibe menos lluvia, y no siempre hay excedente.
+        g.rain_factor[c] = if c < n { 1.0 } else { 0.4 };
+    }
+    let materials: Vec<_> = models
+        .iter()
+        .map(|m| SurfaceMaterial {
+            infiltration: *m,
+            depression_m: 10.0,
+        })
+        .collect();
+    let mut times: Vec<f64> = (0..=9).map(|k| f64::from(k) * 300.0).collect();
+    times.extend((0..=5).map(|k| 14_400.0 + f64::from(k) * 300.0));
+    let rates = [
+        10.0, 30.0, 60.0, 90.0, 45.0, 20.0, 10.0, 5.0, 2.0, 0.0, 20.0, 80.0, 50.0, 25.0, 5.0,
+    ];
+    let rain = Hyetograph::new(times, rates.iter().map(|r| r * MM_H).collect()).unwrap();
+    for source_dt in [2.0, 30.0] {
+        let p = Params {
+            source_dt,
+            dt_max: 60.0,
+            ..Default::default()
+        };
+        let make = || Solver::new(&g, p, vec![], materials.clone(), Some(rain.clone())).unwrap();
+        let (mut cpu, mut gpu) = (make(), make());
+        if !accelerate(&mut gpu) {
+            return;
+        }
+        for t in [1800.0, 2700.0, 14_400.0, 18_000.0] {
+            cpu.run_until(t);
+            gpu.run_until(t);
+            assert!(gpu.ledger().relative_error(gpu.storage()).abs() < 1e-9);
+            let fallen = rain.depth_between(0.0, t);
+            for c in 0..g.len() {
+                let fell = fallen * g.rain_factor[c];
+                let (a, b) = (fell - cpu.depth(c), fell - gpu.depth(c));
+                println!(
+                    "Δt {source_dt} s, t = {t} s, {:?}: {:.4} y {:.4} mm",
+                    models[c % n],
+                    a / MM,
+                    b / MM
+                );
+                // Lo mismo que se le pide a la CPU frente a SWMM.
+                assert!((a - b).abs() < 1e-3 * a.max(MM));
+            }
+        }
+        for term in [MassTerm::Precipitation, MassTerm::Infiltration] {
+            let (a, b) = (cpu.ledger().total(term), gpu.ledger().total(term));
+            assert!((a - b).abs() < 1e-3 * a, "{term:?}: {a} y {b}");
+        }
+    }
+}

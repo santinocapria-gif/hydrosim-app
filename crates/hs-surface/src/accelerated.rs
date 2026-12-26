@@ -6,8 +6,7 @@
 use crate::Boundary;
 use crate::accel::*;
 use crate::solver::Solver;
-use hs_core::{HsError, HsResult, MassTerm};
-use rayon::prelude::*;
+use hs_core::{HsError, HsResult, MassTerm, NeumaierSum};
 
 pub(crate) struct Accelerated {
     device: Box<dyn Accelerator>,
@@ -16,6 +15,8 @@ pub(crate) struct Accelerated {
     watched: Vec<usize>,
     /// La placa avanzó desde la última copia.
     stale: bool,
+    /// Unidades llovidas e infiltradas hasta la última copia.
+    counted: [u64; 2],
     /// Primer error. Desde ahí el estado no vale.
     failure: Option<String>,
 }
@@ -48,6 +49,11 @@ impl Solver {
                 "la placa de video sólo calcula mallas con todas las celdas iguales".into(),
             ));
         }
+        if self.source_time > 0.0 {
+            return Err(HsError::InvalidInput(
+                "la placa de video tiene que calcular desde el comienzo".into(),
+            ));
+        }
         let mut edges = Vec::new();
         for (boundary, faces) in self.edges.iter().enumerate() {
             for f in faces {
@@ -68,6 +74,9 @@ impl Solver {
             datum: self.datum,
             active: &self.g.active,
             manning: &self.g.manning,
+            material: &self.g.material,
+            materials: &self.materials,
+            rain_factor: &self.g.rain_factor,
             params: self.p,
             boundaries: &self.boundaries,
             edges: &edges,
@@ -77,6 +86,7 @@ impl Solver {
             slot: vec![None; self.g.len()],
             watched: Vec::new(),
             stale: false,
+            counted: [0; 2],
             failure: None,
         });
         self.drop_scratch();
@@ -114,19 +124,20 @@ impl Solver {
         a.check(r);
     }
 
-    /// Lleva el agua a unidades enteras. Lo que sobra de cada celda, menos de
-    /// una décima de micrón, queda en la lámina retenida.
-    fn quantize(&mut self) -> (Vec<u32>, Vec<f32>) {
-        self.u
-            .par_iter_mut()
-            .zip(&mut self.retained)
-            .map(|(u, r)| {
-                let units = (u.h / UNIT).floor().min(DEEPEST / UNIT);
-                *r += u.h - units * UNIT;
-                u.h = units * UNIT;
-                (units as u32, *r as f32)
-            })
-            .unzip()
+    /// Lleva el agua a unidades enteras. Lo que sobra de cada celda,
+    /// menos de una décima de micrón, se cuenta aparte.
+    fn quantize(&mut self) -> (Vec<u32>, Vec<u32>) {
+        let mut rest = NeumaierSum::default();
+        let mut whole = |v: &mut f64| {
+            let units = (*v / UNIT).floor().min(DEEPEST / UNIT);
+            rest.add(*v - units * UNIT);
+            *v = units * UNIT;
+            units as u32
+        };
+        let cells = self.u.iter_mut().zip(&mut self.retained);
+        let out = cells.map(|(u, r)| (whole(&mut u.h), whole(r))).unzip();
+        self.unresolved_m3 += rest.value() * self.g.fine_area();
+        out
     }
 
     /// Manda a la placa todo el estado de acá.
@@ -139,6 +150,7 @@ impl Solver {
         let discharge = self.u.iter().map(|u| [u.qx as f32, u.qy as f32]).collect();
         let Some(a) = &mut self.accel else { return };
         a.stale = false;
+        a.counted = [0; 2];
         let r = if deep {
             Err(HsError::InvalidInput(format!(
                 "la placa de video no admite más de {DEEPEST} m de agua"
@@ -164,15 +176,16 @@ impl Solver {
         }
     }
 
-    /// Una ventana de a lo sumo `limit` segundos, sin quiebres en los bordes,
-    /// que termina cuando toca aplicar las fuentes. Con `single`, un solo paso.
+    /// Una ventana de a lo sumo `limit` segundos, sin quiebres en los bordes ni
+    /// en la lluvia. Con `single`, un solo paso.
     pub(crate) fn accelerated(&mut self, limit: f64, single: bool) -> f64 {
         // Un resto menor que esto es redondeo.
         const SLIVER: f64 = 1e-6;
         // El tiempo dentro de la ventana se lleva en f32.
         const LONGEST: f64 = 64.0;
-        let due = self.source_time + self.p.source_dt * (1.0 - 1e-9) - self.time;
-        let mut seconds = limit.min(LONGEST);
+        // Un número entero de tramos de fuentes: el último paso no se recorta.
+        let spans = (LONGEST / self.p.source_dt).floor().max(1.0);
+        let mut seconds = limit.min(LONGEST).min(spans * self.p.source_dt);
         for b in &self.boundaries {
             let (Boundary::Discharge(s) | Boundary::Stage(s)) = b else {
                 continue;
@@ -181,6 +194,34 @@ impl Solver {
             if let Some(p) = s.points.get(k) {
                 seconds = seconds.min(p.0 - self.time);
             }
+        }
+        // El nivel que reparte un caudal no varía linealmente con él: la ventana
+        // se vuelve a empezar seguido.
+        let varies = self.boundaries.iter().any(
+            |b| matches!(b, Boundary::Discharge(q) if q.at(self.time) != q.at(self.time + seconds)),
+        );
+        let pause = match (single, varies) {
+            (true, _) => 0.0,
+            (_, true) => self.p.source_dt.min(seconds),
+            _ => seconds,
+        };
+        let mut sources = None;
+        if let Some(h) = &self.rain {
+            let k = h.edges_s.partition_point(|t| *t <= self.time + SLIVER);
+            if let Some(t) = h.edges_s.get(k) {
+                seconds = seconds.min(t - self.time);
+            }
+        }
+        let fallen = |a: f64, b: f64| self.rain.as_ref().map_or(0.0, |h| h.depth_between(a, b));
+        let carry = fallen(self.source_time, self.time);
+        let rate = fallen(self.time, self.time + seconds) / seconds;
+        if carry > 0.0 || rate > 0.0 || self.soaks() {
+            sources = Some(Sources {
+                every: self.p.source_dt,
+                since: self.time - self.source_time,
+                carry,
+                rate,
+            });
         }
         let ends = [self.time, self.time + seconds];
         let mut edge_depth = [0.0f64; 2];
@@ -221,7 +262,8 @@ impl Solver {
             a.device.advance(&Window {
                 start: self.time,
                 seconds,
-                pause: if single { 0.0 } else { due.max(0.0) },
+                pause,
+                sources,
                 edge_depth,
                 forcing: &forcing,
             })
@@ -243,32 +285,28 @@ impl Solver {
         d.drained += did.drained;
         d.clipped_m3 += did.clipped as f64 * UNIT * self.g.fine_area();
         d.above_curve_m = d.above_curve_m.max(did.above_curve);
+        if let Some(t) = did.soaked {
+            self.source_time = self.time + t;
+        }
         self.time += did.seconds;
         self.apply_due_sources();
         did.seconds
     }
 
-    /// Trae los tirantes antes de aplicar lluvia e infiltración.
-    pub(crate) fn pull_depths(&mut self) {
+    /// Lluvia e infiltración en la placa. Sus volúmenes se cuentan al
+    /// sincronizar.
+    pub(crate) fn accelerated_sources(&mut self, seconds: f64, rain: f64) {
         let Some(a) = &mut self.accel else { return };
-        let r = a.device.depths();
-        let depth = a.check(r);
-        self.u
-            .par_iter_mut()
-            .zip(&depth)
-            .for_each(|(u, h)| u.h = f64::from(*h) * UNIT);
-    }
-
-    pub(crate) fn push_depths(&mut self) {
-        if self.accel.is_none() {
+        if a.failure.is_some() {
             return;
         }
-        let (depth, retained) = self.quantize();
-        if let Some(a) = &mut self.accel {
-            let r = a.device.set_depths(&depth, &retained);
-            a.check(r);
-            // Los máximos y los caudales de acá siguen atrasados.
-            a.stale = true;
+        a.stale = true;
+        let r = a.device.sources(seconds, rain);
+        a.check(r);
+        if a.failure.is_none() {
+            for (c, h) in a.watched.iter().zip(a.device.watched()) {
+                self.u[*c].h = f64::from(*h) * UNIT;
+            }
         }
     }
 
@@ -282,10 +320,23 @@ impl Solver {
         a.stale = false;
         let r = a.device.snapshot();
         let s = a.check(r);
+        if a.failure.is_some() {
+            return;
+        }
         for ((u, h), q) in self.u.iter_mut().zip(&s.depth).zip(&s.discharge) {
             u.h = f64::from(*h) * UNIT;
             (u.qx, u.qy) = (q[0].into(), q[1].into());
         }
+        for (r, units) in self.retained.iter_mut().zip(&s.retained) {
+            *r = f64::from(*units) * UNIT;
+        }
+        let mut total = [0u64; 2];
+        for v in &s.sources {
+            total[0] += u64::from(v[0]);
+            total[1] += u64::from(v[1]);
+        }
+        let new = [total[0] - a.counted[0], total[1] - a.counted[1]];
+        a.counted = total;
         let x = &mut self.extremes;
         for (c, p) in s.peaks.iter().enumerate() {
             let [depth, speed, depth_speed, arrival, froude] = p.map(f64::from);
@@ -296,6 +347,10 @@ impl Solver {
             x.froude[c] = froude;
         }
         let cell = UNIT * self.g.fine_area();
+        self.ledger
+            .record(MassTerm::Precipitation, new[0] as f64 * cell);
+        self.ledger
+            .record(MassTerm::Infiltration, new[1] as f64 * cell);
         let mut faces = s.edges.iter();
         for (b, e) in self.edges.iter().enumerate() {
             let mut sums = [0u64; 2];
