@@ -102,6 +102,8 @@ Estado de cada ADR: **Propuesta** hasta aprobación del usuario.
 - **Decisión**: fondo y dos instantes van como texturas de una celda por texel. Los vértices son las esquinas de celda y se calculan en el shader; no hay malla en memoria. Las partículas se mueven en un compute shader.
 - **Qué se dibuja**: sólo celdas con tirante ≥ umbral (1 cm por defecto, editable). El color usa el valor exacto de la celda. La cota de cada esquina promedia sólo las celdas mojadas que la tocan: es para que la superficie sea continua, no cambia ningún valor mostrado.
 - **Tiempo**: entre dos instantes guardados se interpola linealmente, sólo si los dos están leídos, y la interfaz lo indica. Nunca más allá del último. El reloj espera la lectura, no saltea instantes.
+- **Aspecto real**: efecto visual, no un resultado; la interfaz lo dice y no muestra escala. La dirección es la calculada y la rapidez crece con la velocidad, pero el tamaño y el paso de las ondas se adaptan a la distancia para que se vean. Interpola tirante y velocidad entre centros de celda; la orilla se desvanece dentro de la última celda mojada, nunca en una seca.
+- **Lluvia**: la cantidad de gotas depende de la intensidad del instante sobre la del pico de esa tormenta. No interviene en el cálculo. Con Tirante o Velocidad no se vela la imagen, para no alterar los colores de la escala.
 - **Partículas**: avanzan con la velocidad del agua durante el tiempo simulado (punto medio, hasta 64 subpasos por cuadro). Mueren al llegar a seco.
 - **Profundidad invertida** en `f32`: con la convencional, 1 cm de agua se confundía con el fondo al ver un modelo de 600 m entero.
 - **Límite**: 8192 celdas por lado, el tamaño de textura garantizado.

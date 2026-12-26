@@ -494,6 +494,14 @@ impl Playback {
         })
     }
 
+    /// Lluvia en el instante mostrado y la mayor de la tormenta (m/s). `None`
+    /// si la corrida no tiene lluvia.
+    pub(crate) fn rain(&self) -> Option<[f64; 2]> {
+        let h = self.scene()?.1.rain.as_ref()?;
+        let peak = h.peak_m_s();
+        (peak > 0.0).then(|| [h.intensity_at(self.time), peak])
+    }
+
     pub(crate) fn directory(&self) -> Option<&PathBuf> {
         Some(&self.source.as_ref()?.frames.dir)
     }

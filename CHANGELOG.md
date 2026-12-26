@@ -1,5 +1,14 @@
 # Changelog
 
+## [Sin publicar] — Lluvia y agua en la Vista 3D
+### Agregado
+- Lluvia visual en la Vista 3D: más o menos intensa según la tormenta de la corrida, con el máximo en el pico. Se muestra la intensidad del instante en mm/h.
+- Agua de aspecto real («Real», junto a Tirante y Velocidad): corre en la dirección calculada y más rápido donde hay más velocidad, con reflejos, transparencia según el tirante y anillos de las gotas. También se mueve en pausa.
+- El video de la Vista 3D incluye la lluvia y el agua animada.
+
+### Cambiado
+- La Vista 3D arranca con el agua «Real» y sin partículas. Es un efecto visual: para leer valores están Tirante y Velocidad.
+
 ## [Sin publicar] — Fase 9: Optimización
 ### Agregado
 - Vista 2D, herramienta «Gota»: se toca un punto del terreno y una gota baja por la pendiente dejando una línea azul, con la distancia, el desnivel y la cota final. Cruza los pozos como si estuvieran llenos y termina en el punto más bajo del terreno; si la ladera lleva a otro lado, dice por dónde sale.
