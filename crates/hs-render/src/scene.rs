@@ -25,6 +25,8 @@ const MAX_SUBSTEPS: f32 = 64.0;
 const PIXELS_PER_PARTICLE: f32 = 150.0;
 /// Vida de una partícula (segundos reales).
 const PARTICLE_LIFE: f32 = 3.0;
+/// Gotas dibujadas con la lluvia en su máximo.
+const DROPS: f32 = 24_000.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -37,12 +39,16 @@ struct Globals {
     cells: [u32; 4],
     water: [f32; 4],
     motion: [f32; 4],
+    fx: [f32; 4],
+    rain_box: [f32; 4],
     water_stops: [[f32; 4]; WATER.len()],
     ground_stops: [[f32; 4]; HYPSOMETRIC.len()],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaterColor {
+    /// Aspecto de agua en movimiento: es un efecto visual, sin escala.
+    Real,
     Depth,
     Speed,
 }
@@ -72,6 +78,10 @@ pub struct Style {
     pub buildings: bool,
     pub lines: bool,
     pub network: bool,
+    /// Lluvia visual, de 0 (no llueve) a 1 (pico de la tormenta).
+    pub rain: f32,
+    /// Reloj de las animaciones del agua y la lluvia (segundos reales).
+    pub clock: f32,
 }
 
 impl Default for Style {
@@ -93,6 +103,8 @@ impl Default for Style {
             buildings: true,
             lines: true,
             network: true,
+            rain: 0.0,
+            clock: 0.0,
         }
     }
 }
@@ -161,6 +173,8 @@ struct Pipelines {
     rods: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     solids: wgpu::RenderPipeline,
+    rain: wgpu::RenderPipeline,
+    veil: wgpu::RenderPipeline,
     /// `None` si el dispositivo no admite cómputo.
     step: Option<wgpu::ComputePipeline>,
 }
@@ -327,6 +341,8 @@ fn pipelines(
             Some((size_of::<Vertex>(), PerVertex, &solid)),
             true,
         ),
+        rain: make("rain_vs", "flat_fs", None, false),
+        veil: make("veil_vs", "flat_fs", None, false),
         step: compute.then(|| {
             let layout = layout("particles", &[Some(&groups[0]), Some(&groups[1])]);
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -339,6 +355,11 @@ fn pipelines(
             })
         }),
     }
+}
+
+/// Gotas para una intensidad de 0 a 1. Una llovizna también se ve.
+fn drops(rain: f32) -> u32 {
+    (DROPS * (0.03 + 0.97 * rain.powf(1.3))) as u32
 }
 
 /// Índices de un bloque. Cada triángulo empieza en la esquina noroeste de su
@@ -555,6 +576,16 @@ impl Scene {
                 pass.set_vertex_buffer(0, self.grid.particles.slice(..));
                 pass.draw(0..6, 0..self.visible_particles(camera, size.1));
             }
+            let rain = style.rain.clamp(0.0, 1.0);
+            if rain > 0.0 {
+                // El velo cambiaría los colores que se leen contra la escala.
+                if style.water_color == WaterColor::Real {
+                    pass.set_pipeline(&p.veil);
+                    pass.draw(0..3, 0..1);
+                }
+                pass.set_pipeline(&p.rain);
+                pass.draw(0..6, 0..drops(rain));
+            }
         }
         // Con la profundidad en cero, la red se ve a través del terreno.
         if let Some(b) = self.network.as_ref().filter(|_| style.network) {
@@ -624,8 +655,12 @@ impl Scene {
             .ceil()
             .clamp(1.0, MAX_SUBSTEPS);
         let stop = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
-        let flags =
-            u32::from(self.has_grid && s.bed) | u32::from(s.water_color == WaterColor::Speed) << 1;
+        let flags = u32::from(self.has_grid && s.bed)
+            | u32::from(s.water_color == WaterColor::Speed) << 1
+            | u32::from(s.water_color == WaterColor::Real) << 2;
+        // La caja de lluvia va de la cámara a lo que se mira.
+        let side = 1.3 * cam.distance;
+        let middle = eye.lerp(cam.target, 0.5);
         Globals {
             view_proj: cam
                 .view_proj_reversed(w as f32 / h as f32)
@@ -648,6 +683,8 @@ impl Scene {
                 s.blend.clamp(0.0, 1.0),
             ],
             motion: [simulated / substeps, real, substeps, 0.0],
+            fx: [s.clock, s.rain.clamp(0.0, 1.0), side, 0.0],
+            rain_box: [middle.x, middle.y, middle.z, 0.0],
             water_stops: WATER.map(|(_, c)| stop(c)),
             ground_stops: HYPSOMETRIC.map(|(_, c)| stop(c)),
         }

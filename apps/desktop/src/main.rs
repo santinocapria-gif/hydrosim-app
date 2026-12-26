@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod drop_ui;
 mod edits;
 mod gpu_ui;
 mod hydro_ui;

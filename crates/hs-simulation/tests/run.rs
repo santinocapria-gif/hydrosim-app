@@ -186,6 +186,8 @@ fn rebuilds_the_bed_of_older_runs() {
     let a = load_scene(&out).unwrap();
     std::fs::remove_file(out.join(Field::Bed.file())).unwrap();
     let b = load_scene(&out).unwrap();
+    let storm = p.storms[0].hyetograph.clone();
+    assert_eq!((a.rain, b.rain), (Some(storm.clone()), Some(storm)));
     assert_eq!((a.bed.width, a.bed.geo), (b.bed.width, b.bed.geo));
     for (a, b) in a.bed.data.iter().zip(&b.bed.data) {
         assert!(a == b || a.is_nan() && b.is_nan());

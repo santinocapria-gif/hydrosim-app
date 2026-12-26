@@ -482,6 +482,87 @@ fn vectors_point_with_the_flow() {
     assert_eq!(b.pixels, plain, "agua quieta sin flechas");
 }
 
+fn changed(a: &[u8], b: &[u8]) -> usize {
+    let far = |(p, q): &(&[u8], &[u8])| p.iter().zip(*q).any(|(p, q)| p.abs_diff(*q) > 6);
+    a.chunks(4).zip(b.chunks(4)).filter(far).count()
+}
+
+#[test]
+fn real_water_stays_in_wet_cells() {
+    let Some(mut b) = Bench::new(20) else { return };
+    b.draw([0.0; 2]);
+    let dry = b.pixels.clone();
+    let s = b.cells(|i, _| if i < 10 { [0.5, 0.4, 0.0] } else { [0.0; 3] });
+    b.states(&s, &s);
+    b.style.water_color = WaterColor::Real;
+    for clock in [0.0, 0.7, 3599.0] {
+        b.style.clock = clock;
+        b.draw([0.0; 2]);
+        for j in [1, 10, 18] {
+            for i in 0..20 {
+                let bare = Bench::pixel(&dry, b.pixel_of(i, j));
+                assert_eq!(near(b.cell(i, j), bare), i >= 10, "{i},{j} a {clock}");
+            }
+        }
+    }
+}
+
+/// El dibujo del agua corre para donde va el agua.
+#[test]
+fn real_water_runs_with_the_flow() {
+    let Some(mut b) = Bench::new(40) else { return };
+    b.style.water_color = WaterColor::Real;
+    for (u, v, step) in [(1.0, 0.0, [1, 0]), (0.0, 1.0, [0, -1])] {
+        let s = b.cells(|_, _| [0.5, u, v]);
+        b.states(&s, &s);
+        // Lejos del relevo entre las dos copias del dibujo.
+        b.style.clock = 10.0 * 1.6 + 0.72;
+        b.draw([0.0; 2]);
+        let before = b.pixels.clone();
+        b.style.clock += 0.12;
+        b.draw([0.0; 2]);
+        assert!(changed(&before, &b.pixels) > 1000, "el agua no se mueve");
+        // Diferencia con el cuadro anterior corrido `n` píxeles.
+        let error = |n: i32| {
+            let mut sum = 0u32;
+            for y in 90..150 {
+                for x in 130..190 {
+                    let at = |x: i32, y: i32| ((y * SIZE.0 as i32 + x) * 4) as usize;
+                    let (p, q) = (at(x, y), at(x - n * step[0], y - n * step[1]));
+                    sum += b.pixels[p + 1].abs_diff(before[q + 1]) as u32;
+                }
+            }
+            sum
+        };
+        let best = (-8..=8).min_by_key(|n| error(*n)).unwrap();
+        assert!(best > 0, "corre {best} píxeles con ({u}, {v})");
+    }
+}
+
+#[test]
+fn rain_follows_the_intensity() {
+    let Some(mut b) = Bench::new(40) else { return };
+    b.camera.pitch = 0.5;
+    b.draw([0.0; 2]);
+    let clear = b.pixels.clone();
+    let mut last = 0;
+    for rain in [0.05, 0.3, 0.6, 1.0] {
+        b.style.rain = rain;
+        b.draw([0.0; 2]);
+        let n = changed(&clear, &b.pixels);
+        assert!(n > last * 5 / 4 && n > 50, "{n} píxeles con {rain}");
+        last = n;
+    }
+    // Las gotas caen.
+    let before = b.pixels.clone();
+    b.style.clock = 0.1;
+    b.draw([0.0; 2]);
+    assert!(changed(&before, &b.pixels) > last / 2);
+    b.style.rain = 0.0;
+    b.draw([0.0; 2]);
+    assert_eq!(b.pixels, clear);
+}
+
 /// Medición, no criterio: `cargo test --release -p hs-render -- --ignored --nocapture`.
 #[test]
 #[ignore = "medición de rendimiento"]

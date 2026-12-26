@@ -236,7 +236,7 @@ Vista en vivo (Fase 6): el worker avisa cuántos instantes guardó (`Progress::s
 - Dentro del modelo se ve el fondo por celda que usó el cálculo, siempre completo. Los bloques de 128 × 128 celdas que quedan fuera de la pantalla no se dibujan.
 - Agua, vectores y partículas: ADR-018.
 - Red: tubos con el llenado medio según el nivel en sus extremos (libre, > 80 %, en carga), cámaras con su nivel. Se ve a través del terreno.
-- Restricción: el render no suaviza valores, no extrapola ni inventa agua donde el solver tiene h ≤ umbral.
+- Restricción: con Tirante o Velocidad el render no suaviza valores. En ningún modo extrapola ni inventa agua donde el solver tiene h ≤ umbral. El agua «Real» y la lluvia son efectos visuales (ADR-018).
 - `hs-render` recibe vectores de números: no conoce corridas ni solvers. La escena la arma `apps/desktop/src/view3d.rs` con lo que lee `hs_simulation::frames`.
 - `apps/desktop/src/playback.rs` es el reloj único de las vistas 2D y 3D. Lee hasta 8 instantes por adelantado y guarda hasta 768 MB.
 

@@ -1,5 +1,5 @@
 use hs_gis::{Crs, GeoTransform, Raster};
-use hs_terrain::hydro::{Basin, Basins, NONE, analyze, basin_polygons, outline};
+use hs_terrain::hydro::{Basin, Basins, NONE, TrailEnd, analyze, basin_polygons, outline};
 
 fn raster(w: usize, h: usize, cell: f64, f: impl Fn(usize, usize) -> f32) -> Raster {
     let data = (0..w * h).map(|c| f(c % w, c / w)).collect();
@@ -241,4 +241,111 @@ fn dinf_loses_nothing() {
         .map(|c| f.spread[c] as f64)
         .sum();
     assert!((out / valid as f64 - 1.0).abs() < 1e-5, "{out} {valid}");
+}
+
+fn center(r: &Raster, x: usize, y: usize) -> [f64; 2] {
+    let (a, b) = r.geo.pixel_center(x as f64, y as f64);
+    [a, b]
+}
+
+/// A mano: plano de 1 m por celda de 2 m; desde la fila 2 a la 8 son 12 m.
+#[test]
+fn drop_runs_straight_down_a_plane() {
+    let r = raster(6, 9, 2.0, |_, y| 10.0 - y as f32);
+    let a = analyze(&r).unwrap();
+    let t = a.trail(&r, center(&r, 3, 2)).unwrap();
+    let expected: Vec<_> = (2..9).map(|y| center(&r, 3, y)).collect();
+    assert_eq!(t.points, expected);
+    assert_eq!((t.length_m, t.start_m, t.end_m), (12.0, 8.0, 2.0));
+    assert_eq!(t.end, TrailEnd::Lowest);
+}
+
+/// Un pozo en la ladera se llena y rebalsa: la gota lo cruza y sigue.
+#[test]
+fn drop_crosses_a_pit_that_is_not_the_lowest_point() {
+    let r = raster(9, 20, 1.0, |x, y| match (x, y) {
+        (3..6, 5..8) => 12.0,
+        _ => 20.0 - y as f32,
+    });
+    let a = analyze(&r).unwrap();
+    let t = a.trail(&r, center(&r, 4, 2)).unwrap();
+    assert!((3..6).any(|x| t.points.contains(&center(&r, x, 6))));
+    assert_eq!((t.end, t.end_m), (TrailEnd::Lowest, 1.0));
+}
+
+/// El mínimo del terreno está en el fondo de un pozo con dos hoyos y un
+/// resalto entre ellos: la gota termina ahí y no sale por el borde.
+#[test]
+fn drop_stops_at_the_lowest_point_inside_a_pit() {
+    let r = raster(9, 20, 1.0, |x, y| match (x, y) {
+        (4, 6) => -1.0,
+        (3..6, 5..8) => 3.0,
+        (4, 11) => -5.0,
+        (3..6, 8..13) => 4.0,
+        _ => 20.0 - y as f32,
+    });
+    let a = analyze(&r).unwrap();
+    let t = a.trail(&r, center(&r, 4, 2)).unwrap();
+    assert_eq!(t.points.last(), Some(&center(&r, 4, 11)));
+    assert_eq!((t.end, t.end_m), (TrailEnd::Lowest, -5.0));
+    // Celdas contiguas, sin repetir ninguna.
+    for w in t.points.windows(2) {
+        let d = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        assert!(d > 0.5 && d < 1.5, "salto de {d} m");
+    }
+    for (i, p) in t.points.iter().enumerate() {
+        assert!(!t.points[..i].contains(p));
+    }
+}
+
+/// Si la ladera lleva a otro lado, sale por el borde y no se inventa un
+/// camino cuesta arriba hasta el mínimo.
+#[test]
+fn drop_that_leaves_elsewhere_says_so() {
+    // Una loma en x = 10; el mínimo está del lado derecho.
+    let r = raster(21, 9, 1.0, |x, _| {
+        if x <= 10 {
+            x as f32
+        } else {
+            10.0 - 2.0 * (x - 10) as f32
+        }
+    });
+    let a = analyze(&r).unwrap();
+    let t = a.trail(&r, center(&r, 6, 4)).unwrap();
+    assert_eq!((t.end, t.end_m), (TrailEnd::Edge, 0.0));
+    assert_eq!(t.lowest_m, -10.0);
+}
+
+#[test]
+fn drop_ends_at_a_hole_without_data() {
+    let r = raster(9, 12, 1.0, |x, y| match (x, y) {
+        (2..7, 6..8) => f32::NAN,
+        _ => 20.0 - y as f32,
+    });
+    let a = analyze(&r).unwrap();
+    let t = a.trail(&r, center(&r, 4, 2)).unwrap();
+    assert_eq!((t.end, t.end_m), (TrailEnd::NoData, 15.0));
+    assert!(a.trail(&r, center(&r, 4, 6)).is_none(), "sin dato");
+    assert!(a.trail(&r, [0.0, 0.0]).is_none(), "fuera del terreno");
+}
+
+/// En una ladera plana la gota baja por la recta de máxima pendiente, sin
+/// desviarse más de una celda, aunque no sea una de las ocho direcciones.
+#[test]
+fn drop_follows_the_slope_at_any_angle() {
+    for degrees in [10.0f64, 20.0, 35.0, 65.0, 100.0, 200.0, 290.0] {
+        let u = [degrees.to_radians().cos(), degrees.to_radians().sin()];
+        let r = raster(201, 201, 1.0, |x, y| {
+            let (e, n) = (x as f64 - 100.0, 100.0 - y as f64);
+            (50.0 - 0.02 * (e * u[0] + n * u[1])) as f32
+        });
+        let a = analyze(&r).unwrap();
+        let from = center(&r, 100, 100);
+        let t = a.trail(&r, from).unwrap();
+        assert!(t.points.len() > 90, "{degrees}°: {}", t.points.len());
+        for p in &t.points {
+            let off = (p[0] - from[0]) * u[1] - (p[1] - from[1]) * u[0];
+            assert!(off.abs() < 1.0, "{degrees}°: se desvía {off} m");
+        }
+    }
 }

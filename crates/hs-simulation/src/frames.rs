@@ -6,6 +6,7 @@ use crate::prepare::{Job, layer_to_crs, network_to_crs, prepare};
 use crate::results::{Field, JOB_FILE, Run};
 use hs_core::{HsError, HsResult};
 use hs_gis::{GeoTransform, Raster, read_raster, read_value};
+use hs_model::hydrology::Hyetograph;
 use hs_model::network::Network;
 use hs_model::surface::SurfaceModel;
 use hs_model::vector::{FeatureClass, Geometry};
@@ -113,6 +114,8 @@ pub struct RunScene {
     /// Edificios que bloquean, en el CRS de la malla.
     pub buildings: Vec<Geometry>,
     pub network: Option<Network>,
+    /// Tormenta con que se corrió.
+    pub rain: Option<Hyetograph>,
 }
 
 /// El trabajo que generó una corrida.
@@ -173,5 +176,11 @@ pub fn load_scene(dir: &Path) -> HsResult<RunScene> {
         bed,
         buildings,
         network,
+        rain: job
+            .project
+            .storms
+            .iter()
+            .find(|s| Some(s.id) == m.storm)
+            .map(|s| s.hyetograph.clone()),
     })
 }

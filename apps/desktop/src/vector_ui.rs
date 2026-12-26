@@ -49,6 +49,8 @@ pub(crate) enum Tool {
     Select,
     DrawPolygon,
     DrawLine,
+    /// Tocar el terreno y ver por dónde baja una gota.
+    Drop,
 }
 
 struct Drag {
@@ -698,6 +700,7 @@ pub(crate) fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             (Tool::Select, "Seleccionar"),
             (Tool::DrawPolygon, "Polígono"),
             (Tool::DrawLine, "Línea"),
+            (Tool::Drop, "Gota"),
         ] {
             if ui
                 .selectable_label(!network && v.tool == t, name)
@@ -711,7 +714,7 @@ pub(crate) fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             v.draft.clear();
             v.drag = None;
         }
-        if v.tool != Tool::Select {
+        if matches!(v.tool, Tool::DrawPolygon | Tool::DrawLine) {
             egui::ComboBox::from_id_salt("draw_class")
                 .selected_text(v.draw_class.label())
                 .show_ui(ui, |ui| {
@@ -727,6 +730,7 @@ pub(crate) fn toolbar(app: &mut AppState, ui: &mut egui::Ui) {
             Tool::Select => {
                 "Clic: seleccionar · Mayús: agregar · arrastrar vértice: mover · Ctrl+clic en arista: insertar vértice · Supr: borrar"
             }
+            Tool::Drop => "Clic en el terreno: ver por dónde baja una gota · Esc: borrar",
             _ => "Clic: vértice · Enter o doble clic: terminar · Retroceso: quitar último · Esc: cancelar",
         };
         ui.label(RichText::new(hint).color(theme::MUTED).small());
@@ -761,7 +765,8 @@ pub(crate) fn interact_and_paint(
     }
 
     // Referencia a objetos bajo el cursor.
-    let snapped: Option<Snap> = match (hover, app.vector.snapping) {
+    let snapped: Option<Snap> = match (hover, app.vector.snapping && app.vector.tool != Tool::Drop)
+    {
         (Some(h), true) => {
             let visible: Vec<&VectorLayer> = layers(app)
                 .iter()
@@ -819,6 +824,16 @@ pub(crate) fn interact_and_paint(
             }
             if (resp.double_clicked() || (enter && !typing)) && !app.vector.draft.is_empty() {
                 finish_draft(app);
+            }
+        }
+        Tool::Drop => {
+            if esc && !typing {
+                app.terrain.drop.clear();
+            }
+            if resp.clicked()
+                && let Some(h) = hover
+            {
+                crate::drop_ui::release(app, h);
             }
         }
         Tool::Select => {
