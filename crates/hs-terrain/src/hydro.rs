@@ -229,16 +229,20 @@ pub fn analyze(r: &Raster) -> HsResult<FlowAnalysis> {
     })
 }
 
-/// Acumulación D∞ sobre la superficie llena `z`. Donde no hay pendiente, o el
-/// agua sale del terreno, vale lo que decidió D8.
-fn spread(
-    z: &[f32],
-    receiver: &[u32],
-    order: &[u32],
-    [w, h]: [usize; 2],
-    [dx, dy]: [f64; 2],
-) -> Vec<f32> {
-    // Vecino por un lado y, de ahí, a la esquina: las ocho caras de Tarboton.
+/// Máxima pendiente de una celda entre las ocho caras de Tarboton (1997).
+struct Steepest {
+    /// Vecina por un lado y vecina de la esquina que rodean la dirección.
+    cells: [usize; 2],
+    /// Parte del ángulo entre las dos: 0 = la del lado, 1 = la de la esquina.
+    part: f64,
+    /// La dirección y las dos vecinas, en metros (columnas, filas).
+    towards: [f64; 2],
+    steps: [[f64; 2]; 2],
+}
+
+/// `None` si ninguna cara baja.
+fn steepest(z: &[f32], c: usize, [w, h]: [usize; 2], [dx, dy]: [f64; 2]) -> Option<Steepest> {
+    // Vecino por un lado y, de ahí, a la esquina.
     const FACETS: [[(i64, i64); 2]; 8] = [
         [(1, 0), (1, -1)],
         [(1, 0), (1, 1)],
@@ -249,6 +253,59 @@ fn spread(
         [(0, -1), (-1, -1)],
         [(0, -1), (1, -1)],
     ];
+    let at = |(i, j): (i64, i64)| {
+        let (x, y) = ((c % w) as i64 + i, (c / w) as i64 + j);
+        let k = (x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
+            .then(|| y as usize * w + x as usize)?;
+        (!z[k].is_nan()).then(|| (k, z[k] as f64))
+    };
+    let z0 = z[c] as f64;
+    let mut best = (0.0, None);
+    for [side, corner] in FACETS {
+        let (Some((k1, z1)), Some((k2, z2))) = (at(side), at(corner)) else {
+            continue;
+        };
+        let (d1, d2) = if side.1 == 0 { (dx, dy) } else { (dy, dx) };
+        let (s1, s2) = ((z0 - z1) / d1, (z1 - z2) / d2);
+        let widest = d2.atan2(d1);
+        let angle = s2.atan2(s1);
+        let (slope, part) = if angle <= 0.0 {
+            (s1, 0.0)
+        } else if angle >= widest {
+            ((z0 - z2) / d1.hypot(d2), 1.0)
+        } else {
+            (s1.hypot(s2), angle / widest)
+        };
+        if slope > best.0 {
+            let metres = |(i, j): (i64, i64)| [i as f64 * dx, j as f64 * dy];
+            let steps = [metres(side), metres(corner)];
+            let across = [steps[1][0] - steps[0][0], steps[1][1] - steps[0][1]];
+            let (sin, cos) = (part * widest).sin_cos();
+            let towards = [0, 1].map(|k| steps[0][k] / d1 * cos + across[k] / d2 * sin);
+            let cells = [k1, k2];
+            best = (
+                slope,
+                Some(Steepest {
+                    cells,
+                    part,
+                    towards,
+                    steps,
+                }),
+            );
+        }
+    }
+    best.1
+}
+
+/// Acumulación D∞ sobre la superficie llena `z`. Donde no hay pendiente, o el
+/// agua sale del terreno, vale lo que decidió D8.
+fn spread(
+    z: &[f32],
+    receiver: &[u32],
+    order: &[u32],
+    size: [usize; 2],
+    cell: [f64; 2],
+) -> Vec<f32> {
     let mut total: Vec<f64> = z
         .iter()
         .map(|v| if v.is_nan() { 0.0 } else { 1.0 })
@@ -258,35 +315,10 @@ fn spread(
         if receiver[c] == NONE {
             continue;
         }
-        let at = |(i, j): (i64, i64)| {
-            let (x, y) = ((c % w) as i64 + i, (c / w) as i64 + j);
-            let k = (x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
-                .then(|| y as usize * w + x as usize)?;
-            (!z[k].is_nan()).then(|| (k, z[k] as f64))
+        let ([a, b], part) = match steepest(z, c, size, cell) {
+            Some(s) => (s.cells, s.part),
+            None => ([receiver[c] as usize; 2], 0.0),
         };
-        let z0 = z[c] as f64;
-        // Pendiente, las dos celdas y la parte que va a la de la esquina.
-        let mut best = (0.0, [receiver[c] as usize; 2], 0.0);
-        for [side, corner] in FACETS {
-            let (Some((k1, z1)), Some((k2, z2))) = (at(side), at(corner)) else {
-                continue;
-            };
-            let (d1, d2) = if side.1 == 0 { (dx, dy) } else { (dy, dx) };
-            let (s1, s2) = ((z0 - z1) / d1, (z1 - z2) / d2);
-            let widest = d2.atan2(d1);
-            let angle = s2.atan2(s1);
-            let (slope, part) = if angle <= 0.0 {
-                (s1, 0.0)
-            } else if angle >= widest {
-                ((z0 - z2) / d1.hypot(d2), 1.0)
-            } else {
-                (s1.hypot(s2), angle / widest)
-            };
-            if slope > best.0 {
-                best = (slope, [k1, k2], part);
-            }
-        }
-        let (_, [a, b], part) = best;
         total[a] += total[c] * (1.0 - part);
         total[b] += total[c] * part;
     }
@@ -359,7 +391,141 @@ pub struct Basins {
     pub unassigned_m2: f64,
 }
 
+/// Dónde termina el recorrido de una gota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailEnd {
+    /// El punto más bajo de todo el terreno.
+    Lowest,
+    /// Sale por el borde del DEM.
+    Edge,
+    /// Llega a un hueco sin dato.
+    NoData,
+}
+
+/// Recorrido de una gota sobre el terreno, en planta. No es hidráulica.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trail {
+    /// Centros de las celdas que recorre (coordenadas del CRS).
+    pub points: Vec<[f64; 2]>,
+    pub length_m: f64,
+    /// Cota del terreno al principio y al final.
+    pub start_m: f64,
+    pub end_m: f64,
+    /// Cota más baja de todo el terreno.
+    pub lowest_m: f64,
+    pub end: TrailEnd,
+}
+
 impl FlowAnalysis {
+    /// Recorrido de una gota que cae en `p`. Sigue la máxima pendiente, celda
+    /// por celda, sin acumular el desvío de las ocho direcciones (Orlandini y
+    /// otros, 2003, *Water Resources Research* 39). Cruza las depresiones como
+    /// si estuvieran llenas, salvo la que contiene el punto más bajo del
+    /// terreno, donde termina. `None` si en `p` no hay dato.
+    pub fn trail(&self, r: &Raster, p: [f64; 2]) -> Option<Trail> {
+        if r.geo.is_rotated() || (r.width, r.height) != (self.width, self.height) {
+            return None;
+        }
+        let (w, h) = (r.width, r.height);
+        let (px, py) = r.geo.world_to_pixel(p[0], p[1]);
+        if !(px >= 0.0 && py >= 0.0 && px < w as f64 && py < h as f64) {
+            return None;
+        }
+        let start = py as usize * w + px as usize;
+        if r.data[start].is_nan() {
+            return None;
+        }
+        let cell = [r.geo.dx.abs(), r.geo.dy.abs()];
+        let mut cells = vec![start];
+        let mut c = start;
+        // Metros que el recorrido lleva apartados de la máxima pendiente.
+        let mut off = 0.0f64;
+        while self.receiver[c] != NONE {
+            // Siempre baja, o sigue el orden del llenado: no hay ciclos.
+            let next = steepest(&self.filled, c, [w, h], cell).and_then(|s| {
+                let [ux, uy] = s.towards;
+                (s.cells.into_iter().zip(s.steps))
+                    .filter(|(k, _)| self.filled[*k] < self.filled[c])
+                    .map(|(k, [x, y])| (k, off + x * uy - y * ux))
+                    .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            });
+            (c, off) = next.unwrap_or((self.receiver[c] as usize, 0.0));
+            cells.push(c);
+        }
+        let lowest = (0..w * h)
+            .filter(|c| !r.data[*c].is_nan())
+            .min_by(|a, b| r.data[*a].total_cmp(&r.data[*b]))?;
+        self.sink_into(r, &mut cells, lowest);
+
+        let last = *cells.last()?;
+        let (x, y) = (last % w, last / w);
+        let end = if r.data[last] <= r.data[lowest] {
+            TrailEnd::Lowest
+        } else if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+            TrailEnd::Edge
+        } else {
+            TrailEnd::NoData
+        };
+        let points: Vec<_> = cells.iter().map(|c| cell_center(r, *c)).collect();
+        let length_m = points
+            .windows(2)
+            .map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]))
+            .sum();
+        Some(Trail {
+            points,
+            length_m,
+            start_m: r.data[start] as f64,
+            end_m: r.data[last] as f64,
+            lowest_m: r.data[lowest] as f64,
+            end,
+        })
+    }
+
+    /// Si el recorrido entra en la depresión que tiene a `bottom`, lo desvía
+    /// desde ahí hasta `bottom`, por donde menos haya que subir.
+    fn sink_into(&self, r: &Raster, cells: &mut Vec<usize>, bottom: usize) {
+        let level = self.filled[bottom];
+        let pit = |c: usize| self.filled[c] == level && self.filled[c] > r.data[c];
+        let Some(entry) = cells.iter().position(|c| pit(*c)).filter(|_| pit(bottom)) else {
+            return;
+        };
+        // Llenado desde el fondo; `to` lleva de vuelta hacia él.
+        let mut to = vec![NONE; r.data.len()];
+        to[bottom] = bottom as u32;
+        let mut heap = BinaryHeap::from([Item {
+            z: r.data[bottom],
+            seq: 0,
+            cell: bottom as u32,
+        }]);
+        let mut seq = 1;
+        while let Some(Item { z, cell, .. }) = heap.pop() {
+            if cell as usize == cells[entry] {
+                break;
+            }
+            for (k, _) in neighbors(cell as usize, r.width, r.height) {
+                if to[k] == NONE && pit(k) {
+                    to[k] = cell;
+                    heap.push(Item {
+                        z: r.data[k].max(z),
+                        seq,
+                        cell: k as u32,
+                    });
+                    seq += 1;
+                }
+            }
+        }
+        // Otra depresión puede tener la misma cota de desborde sin tocarse.
+        let Some(entry) = cells.iter().position(|c| to[*c] != NONE) else {
+            return;
+        };
+        cells.truncate(entry + 1);
+        let mut c = cells[entry];
+        while c != bottom {
+            c = to[c] as usize;
+            cells.push(c);
+        }
+    }
+
     /// Celdas que drenan a `outlet` (incluida).
     pub fn upstream(&self, outlet: u32) -> Vec<bool> {
         let mut m = vec![false; self.receiver.len()];
